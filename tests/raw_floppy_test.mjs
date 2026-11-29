@@ -276,6 +276,12 @@ test('the stored library format wins over the current boot sector', () => {
   assert.equal(classifyWithStoredFormat(new ArrayBuffer(327680), { kind: 'd88' }).kind, 'reject');
   // 覚えた形が無ければ中身から
   assert.equal(classifyWithStoredFormat(new ArrayBuffer(327680), null).kind, 'raw');
+  // 中身の入れ替えが済んだと確かめる前の形 (pending) は使わず、中身から決め直す
+  const pending = { ...stored, pending: true };
+  assert.deepEqual(geometryOf(classifyWithStoredFormat(buf(bytes), pending)), [80, 2, 16, 256, 0]);
+  const pendingInserted = insertFloppyImage(fakeModule(), 0, bytes, 'X.IMG', pending);
+  assert.equal(pendingInserted.floppy.pending, undefined);
+  assert.equal(pendingInserted.floppy.geometry.sectorsPerTrack, 16);
 });
 
 test('FDD extensions cover the raw names', () => {

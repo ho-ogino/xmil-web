@@ -561,6 +561,48 @@ test('a failed floppy replace restores only its own library entry', { skip: !has
   });
 });
 
+test('a floppy replace cut off before its bytes are written takes the format from the stored bytes', { skip: !hasBuiltApp }, async () => {
+  await page.goto(`${baseUrl}/xmillennium.html`);
+  const ready = () => page.waitForFunction(() => window.Module?._js_insert_raw_disk && window.XmilCore
+    && !document.getElementById('main-content').classList.contains('hidden'), null, { timeout: 30_000 });
+  await ready();
+  const started = await page.evaluate(async () => {
+    window.confirm = () => true;
+    // 元は BPB の無い 655,360 バイト (X1 の 256 バイト×16)
+    const key = (await window.XmilLibrary.addToLibrary(new File([new Uint8Array(655360)], 'A.IMG'))).key;
+    // 同じ大きさで BPB が 80×2×8×512 と言うディスクに入れ替える。中身を書き終える前に止まる
+    const next = new Uint8Array(655360);
+    const v = new DataView(next.buffer);
+    next.set([0xEB, 0xFE, 0x90], 0);
+    v.setUint16(0x0B, 512, true); next[0x0D] = 2; v.setUint16(0x0E, 1, true); next[0x10] = 2;
+    v.setUint16(0x11, 112, true); v.setUint16(0x13, 1280, true); next[0x15] = 0xFB;
+    v.setUint16(0x16, 2, true); v.setUint16(0x18, 8, true); v.setUint16(0x1A, 2, true);
+    next.set([0xFB, 0xFF, 0xFF], 512); next.set([0xFB, 0xFF, 0xFF], 1536);
+    window.XmilStorage.write = () => new Promise(() => {});
+    window.XmilLibrary.addToLibrary(new File([next], 'A.IMG'));
+    for (let i = 0; i < 100; i++) {
+      const entry = window.XmilCore.getLibrary().find((e) => e.key === key);
+      if (entry?.floppy?.pending) return { key, pendingSpt: entry.floppy.geometry.sectorsPerTrack };
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    return { key, pendingSpt: null };
+  });
+  assert.deepEqual(started, { key: started.key, pendingSpt: 8 });
+  // タブが閉じた (読み直した)
+  await page.reload();
+  await ready();
+  const result = await page.evaluate(async (key) => {
+    const mounted = await window.XmilCore.mountFromLibrary(key, 'drive1');
+    const entry = window.XmilCore.getLibrary().find((e) => e.key === key);
+    const out = { mounted, pending: !!entry.floppy.pending, spt: entry.floppy.geometry.sectorsPerTrack,
+                  sectorSize: entry.floppy.geometry.sectorSize };
+    await window.XmilCore.ejectSlot('drive1');
+    localStorage.clear();
+    return out;
+  }, started.key);
+  assert.deepEqual(result, { mounted: true, pending: false, spt: 16, sectorSize: 256 });
+});
+
 test('remote same-name import preserves normal OPFS bytes in a separate external namespace', { skip: !hasBuiltApp }, async () => {
   await page.goto(`${baseUrl}/xmillennium.html`);
   const originalDisk = minimalD88(9);

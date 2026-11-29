@@ -572,12 +572,12 @@
         return window.XmilDiskContainer.insertFloppyImage(module, driveIndex, bytes, displayName, storedFloppy);
     }
 
-    // 形を覚えていない古い項目に、入れた時に決めた形を覚えさせる
+    // 形を覚えていない古い項目 (または中身の入れ替えが済んだと確かめられなかった項目) に、入れた時に決めた形を覚えさせる
     function rememberFloppyFormat(key, floppy) {
         if (!floppy) return;
         var lib = getLibrary();
         var item = lib.find(function(e) { return e.key === key; });
-        if (!item || item.floppy) return;
+        if (!item || (item.floppy && !item.floppy.pending)) return;
         item.floppy = floppy;
         saveLibrary(lib);
     }
@@ -685,7 +685,8 @@
                 var previousEntry = (idx >= 0) ? cloneLibraryEntry(current[idx]) : null;
                 var existingFav = (idx >= 0) ? !!current[idx].favorite : false;
                 var newEntry = { key: key, name: file.name, type: type, ext: ext, size: file.size, addedAt: new Date().toISOString(), favorite: existingFav };
-                if (floppyFormat) newEntry.floppy = floppyFormat;
+                // FDD の形は、中身を書き終えるまで pending (途中でタブが閉じても、次は中身から決め直す)
+                if (floppyFormat) newEntry.floppy = (type === 'fdd') ? Object.assign({}, floppyFormat, { pending: true }) : floppyFormat;
                 if (idx >= 0) current[idx] = newEntry; else current.push(newEntry);
                 if (type === 'fdd') {
                     // FDD: 中身と形 (floppy) は一緒に替える。項目の保存に失敗したら中身も書かない。
@@ -693,6 +694,20 @@
                     saveProjectLibraryStrict(current);
                     try {
                         if (window.XmilStorage) await window.XmilStorage.write(key, data);
+                        if (floppyFormat) {
+                            // 中身を書き終えたので、形を確かなものにする (失敗しても pending のまま、中身から決め直すだけ)
+                            newEntry.floppy = floppyFormat;
+                            try {
+                                var settled = getLibrary();
+                                var settledIdx = settled.findIndex(function(e) { return e.key === key; });
+                                if (settledIdx >= 0) {
+                                    settled[settledIdx].floppy = floppyFormat;
+                                    saveProjectLibraryStrict(settled);
+                                }
+                            } catch (settleError) {
+                                console.warn('addToLibrary: floppy format stays pending:', settleError);
+                            }
+                        }
                     } catch(e) {
                         try {
                             var rollback = getLibrary().filter(function(e) { return e.key !== key; });
@@ -919,7 +934,7 @@
                 var inserted = insertFloppyToDrive(driveIndex, new Uint8Array(data), entry.name, entry.floppy);
                 vfsPath = inserted.vfsPath;
                 fddDiskType[driveIndex] = inserted.fddType;
-                if (!entry.floppy) rememberFloppyFormat(key, inserted.floppy);
+                if (!entry.floppy || entry.floppy.pending) rememberFloppyFormat(key, inserted.floppy);
             } catch(e) {
                 console.error('FDD mount failed:', slotName, e);
                 fddDiskType[driveIndex] = null;

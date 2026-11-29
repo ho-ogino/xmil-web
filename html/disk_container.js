@@ -373,7 +373,8 @@
     // ライブラリに覚えておいた形で読む (中身から決め直さない。ゲストがブートセクタを書き換えても形は変わらない)。
     // 覚えた形が無ければ中身から決める。返り値は classifyFloppyImage と同じ形
     function classifyWithStoredFormat(arrayBuffer, stored) {
-        if (!stored || (stored.kind !== 'd88' && stored.kind !== 'raw')) return classifyFloppyImage(arrayBuffer);
+        // pending: 中身の入れ替えが済んだと確かめる前の形。入れ替えが途中で止まったかもしれないので、中身から決め直す
+        if (!stored || stored.pending || (stored.kind !== 'd88' && stored.kind !== 'raw')) return classifyFloppyImage(arrayBuffer);
         if (!arrayBuffer || arrayBuffer.byteLength < 256) {
             return { kind: 'reject', reason: 'ファイルが小さすぎます (' + (arrayBuffer ? arrayBuffer.byteLength : 0) + ' バイト)' };
         }
