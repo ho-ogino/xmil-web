@@ -218,12 +218,18 @@
         return true;
     }
 
-    // D88 の印: disk type が正しく、最初のトラックの位置がヘッダーの直後 (0x2A0 か 0x2B0)
+    // D88 の印: disk type が正しく、大きさの欄がヘッダー以上で、最初に使われているトラックの位置が
+    // ヘッダーの直後 (0x2A0 か 0x2B0)。トラック 0 が空の D88 もある
     function looksLikeD88(buf, view) {
-        if (buf.length < 0x24) return false;
+        if (buf.length < D88_HEADER_SIZE) return false;
         if (D88_VALID_FD_TYPES.indexOf(buf[0x1B]) < 0) return false;
-        var trackPtr0 = view.getUint32(0x20, true);
-        return trackPtr0 === D88_HEADER_SIZE || trackPtr0 === D88_MIN_HEADER_SIZE;
+        if (view.getUint32(0x1C, true) < D88_MIN_HEADER_SIZE) return false;
+        for (var t = 0; t < D88_TRACK_COUNT && 0x20 + t * 4 < D88_MIN_HEADER_SIZE; t++) {
+            var p = view.getUint32(0x20 + t * 4, true);
+            if (p === 0) continue;
+            return p === D88_HEADER_SIZE || p === D88_MIN_HEADER_SIZE;
+        }
+        return false;
     }
 
     function startsWithAscii(buf, text) {
@@ -734,11 +740,7 @@
         if (cls.kind === 'raw') {
             return new RawFloppyContainer(arrayBuffer, cls.geometry);
         }
-
-        // 2. 拡張子フォールバック (ヘッダーの値が少しおかしい D88)
-        if (ext === 'd88' || ext === '88d') {
-            try { return new D88Container(arrayBuffer, 0); } catch(e) {}
-        }
+        // 断られた物は、拡張子が .d88 でも開かない (ドライブに入れる時と同じ決め事)
 
         return null; // 不明コンテナ
     }
@@ -746,6 +748,11 @@
     // ================================================================
     // エミュレーターのドライブにフロッピーを入れる
     // ================================================================
+    var floppyMountSerial = 0;
+    // insertFloppyImage が作るパスか (/fdd<n>-<連番>.d88 / .2d)。取り出して書き戻した後に消してよい
+    function isFloppyMountPath(path) {
+        return /^\/fdd\d-\d+\.(d88|2d)$/.test(path || '');
+    }
     // ランプの色 ('2d' / '2hd')
     function floppyLampType(bytes, cls) {
         if (cls && cls.kind === 'raw') return cls.geometry.hd ? '2hd' : '2d';
@@ -768,7 +775,8 @@
         if (cls.kind === 'reject') {
             throw new Error(name + ': ' + cls.reason);
         }
-        var vfsPath = '/fdd' + driveIndex + (cls.kind === 'd88' ? '.d88' : '.2d');
+        // 入れるたびに別のパス: 前のディスクのファイルは、書き戻しが済むまで VFS に残る
+        var vfsPath = '/fdd' + driveIndex + '-' + (++floppyMountSerial) + (cls.kind === 'd88' ? '.d88' : '.2d');
         // 決め事が破れた時の守り: 前のディスクの写しが、これから書くファイルへ書き戻されないように
         module._js_eject_disk(driveIndex);
         module.FS.writeFile(vfsPath, arr);
@@ -802,6 +810,7 @@
         classifyWithStoredFormat: classifyWithStoredFormat,
         floppyFormatForLibrary: floppyFormatForLibrary,
         insertFloppyImage: insertFloppyImage,
+        isFloppyMountPath: isFloppyMountPath,
         floppyLampType: floppyLampType,
         FDD_EXTENSIONS: FDD_EXTENSIONS.slice(),
         RAW_FLOPPY_SIZES: RAW_FLOPPY_SIZES.map(function(g) {

@@ -298,14 +298,21 @@ short fdd_crc_d88(void) {
 		goto crcerror_d88;
 	}
 	p = D88_BUF;
+	if (cursize < sizeof(D88_SECTOR)) {
+		goto crcerror_d88;
+	}
 	for (sec=0; sec<crcnum;) {
 		if (++sec >= ((D88_SECTOR *)p)->sectors) {
+			goto crcerror_d88;
+		}
+		// 次のセクタの見出しが、読み込んだトラックの中に収まっていること
+		if ((DWORD)(p - D88_BUF) + sizeof(D88_SECTOR) + ((D88_SECTOR *)p)->size + sizeof(D88_SECTOR) > cursize) {
 			goto crcerror_d88;
 		}
 		p += ((D88_SECTOR *)p)->size;
 		p += sizeof(D88_SECTOR);
 	}
-	*(long *)FDC.crc_dat = *(long *)p;
+	memcpy(FDC.crc_dat, p, 4);
 	FDC.rreg = ((D88_SECTOR *)p)->c;				// ??? ﾒﾙﾍﾝｳﾞｪｰﾙ
 	crcnum++;
 	if (((D88_SECTOR *)p)->stat) {

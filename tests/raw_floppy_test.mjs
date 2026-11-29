@@ -224,6 +224,34 @@ test('a truncated or broken D88 is not read as a raw disk of the same size', asy
   const broken = boot.slice();
   new DataView(broken.buffer).setUint32(0x24, boot.length + 1000, true);  // 2 つ目のトラックの位置がディスクの外
   assert.equal(classifyFloppyImage(buf(broken)).kind, 'reject');
+
+  // トラック 0 が空の D88 が切れていて、残りがべたの 2D (360KB) と同じ大きさ
+  const sparse = boot.slice();
+  const sv = new DataView(sparse.buffer);
+  const track1 = sv.getUint32(0x24, true);
+  sv.setUint32(0x20, 0, true);
+  for (let t = 1; t < 164; t++) {
+    const p = sv.getUint32(0x20 + t * 4, true);
+    if (p) sv.setUint32(0x20 + t * 4, p - track1 + 0x2B0, true);
+  }
+  const compact = new Uint8Array(0x2B0 + (sparse.length - track1));
+  compact.set(sparse.slice(0, 0x2B0));
+  compact.set(sparse.slice(track1), 0x2B0);
+  new DataView(compact.buffer).setUint32(0x1C, compact.length, true);
+  assert.equal(classifyFloppyImage(buf(compact)).kind, 'd88');
+  const sparseCut = compact.slice(0, 368640);
+  const sparseResult = classifyFloppyImage(buf(sparseCut));
+  assert.equal(sparseResult.kind, 'reject');
+  assert.match(sparseResult.reason, /D88/);
+});
+
+test('the disk editor does not reopen a rejected image as D88 because of its name', async () => {
+  const boot = new Uint8Array(await readFile(new URL('../assets/lsxdodgers_boot.v1.d88', import.meta.url)));
+  const cut = boot.slice(0, 368640);
+  assert.equal(openContainer(buf(cut), 'CUT.D88', 'fdd'), null);
+  // 覚えた形 (べた) と大きさが合わない物も開かない
+  assert.equal(openContainer(new ArrayBuffer(327680 + 9000), 'X.D88', 'fdd',
+    { kind: 'raw', geometry: { cylinders: 40, heads: 2, sectorsPerTrack: 16, sectorSize: 256, hd: 0 } }), null);
 });
 
 test('the stored library format wins over the current boot sector', () => {
@@ -239,8 +267,8 @@ test('the stored library format wins over the current boot sector', () => {
   assert.deepEqual(geometryOf(classifyWithStoredFormat(buf(bytes), stored)), [80, 2, 8, 512, 0]);
   assert.equal(openContainer(buf(bytes), 'X.IMG', 'fdd', stored).getGeometry().sectorsPerTrack, 8);
   const module = fakeModule();
-  insertFloppyImage(module, 0, bytes, 'X.IMG', stored);
-  assert.deepEqual(module.calls.at(-1), ['ccall', 'js_insert_raw_disk', '/fdd0.2d', 0, 80, 2, 8, 2, 0]);
+  const inserted = insertFloppyImage(module, 0, bytes, 'X.IMG', stored);
+  assert.deepEqual(module.calls.at(-1), ['ccall', 'js_insert_raw_disk', inserted.vfsPath, 0, 80, 2, 8, 2, 0]);
 
   // 大きさが覚えた形と合わなくなった
   assert.equal(classifyWithStoredFormat(new ArrayBuffer(327680), stored).kind, 'reject');
@@ -321,21 +349,26 @@ function fakeModule(results = {}) {
 test('insertFloppyImage mounts raw images at /fddN.2d with the geometry', () => {
   const module = fakeModule();
   const result = insertFloppyImage(module, 1, bpbImage(LSX['2HD']), 'LSX.2HD');
-  assert.equal(result.vfsPath, '/fdd1.2d');
+  assert.match(result.vfsPath, /^\/fdd1-\d+\.2d$/);
+  assert.ok(globalThis.XmilDiskContainer.isFloppyMountPath(result.vfsPath));
   assert.equal(result.fddType, '2hd');
   assert.deepEqual(module.calls, [
     ['eject', 1],
-    ['write', '/fdd1.2d', 1261568],
-    ['ccall', 'js_insert_raw_disk', '/fdd1.2d', 1, 77, 2, 8, 3, 1],
+    ['write', result.vfsPath, 1261568],
+    ['ccall', 'js_insert_raw_disk', result.vfsPath, 1, 77, 2, 8, 3, 1],
   ]);
+  // 入れるたびに別のパス (前のディスクのファイルを上書きしない)
+  const again = insertFloppyImage(fakeModule(), 1, bpbImage(LSX['2HD']), 'LSX.2HD');
+  assert.notEqual(again.vfsPath, result.vfsPath);
+  assert.equal(globalThis.XmilDiskContainer.isFloppyMountPath('/fdd0.d88'), false);
 });
 
 test('insertFloppyImage mounts D88 at /fddN.d88 and lamps from the header', () => {
   const module = fakeModule();
   const result = insertFloppyImage(module, 0, minimalD88(0x00), 'DISK.2HD');
-  assert.equal(result.vfsPath, '/fdd0.d88');
+  assert.match(result.vfsPath, /^\/fdd0-\d+\.d88$/);
   assert.equal(result.fddType, '2d');
-  assert.deepEqual(module.calls.at(-1), ['ccall', 'js_insert_disk', '/fdd0.d88', 0]);
+  assert.deepEqual(module.calls.at(-1), ['ccall', 'js_insert_disk', result.vfsPath, 0]);
 });
 
 test('raw 2D images do not get the 2HD lamp from byte 0x1B', () => {

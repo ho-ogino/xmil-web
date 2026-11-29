@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstring>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -89,10 +90,13 @@ void mx_strncpy(LPSTR dst, LPSTR src, int maxlen) {
 BYTE curevent = 0;
 DMA_TABLE dma;
 void drawinfo_fdd_led(int, int) {}
-EV_TIME event_enabled(EVENT*) { return 0; }
-void event_remove(EVENT*) {}
-void event_set(EVENT*, EV_TIME) {}
-EV_TIME event_timeleft(EVENT*) { return 0; }
+// 予約された事象 (FDC の読み書きの事象が残っているかを見るため)
+static std::set<EVENT*> g_events;
+EV_TIME event_enabled(EVENT* e) { return g_events.count(e) ? 1 : 0; }
+void event_remove(EVENT* e) { g_events.erase(e); }
+void event_set(EVENT* e, EV_TIME) { g_events.insert(e); }
+EV_TIME event_timeleft(EVENT* e) { return g_events.count(e) ? 10 : 0; }
+extern EVENT fdc_rw_event;
 void fddmtr_drvset(void) {}
 void fddmtr_init(void) {}
 void fddmtr_motormove(void) {}
@@ -352,6 +356,7 @@ static void test_fdc_state_keeps_mounted_backend(void) {
     x1_fdc_w(0x0ffa, 0x01);         // セクタ 1
     x1_fdc_w(0x0ff8, 0xa0);         // WRITE SECTOR
     CHECK(FDC.motor && (FDC.cmnd >> 4) == 0x0a && FDC.type == 2);
+    CHECK(event_enabled(&fdc_rw_event));
     WRITEPT[1] = 1;
     int n = fdc_save_state(buf, sizeof(buf));
     CHECK(n > 0);
@@ -361,8 +366,10 @@ static void test_fdc_state_keeps_mounted_backend(void) {
     std::vector<BYTE> mounted = make_image(80, 2, 9, 512);
     mount_raw(1, "/fdd1.2d", mounted, 80, 2, 9, 2, 0);
     CHECK(DISKNUM[0] == DRV_EMPTY);
+    g_events.clear();
     fdc_begin_state_load();
     CHECK(fdc_load_state(buf, n) == 0);
+    CHECK(event_enabled(&fdc_rw_event));   // ステートから戻った
     CHECK(DISKNUM[1] == DRV_FMT2D);
     CHECK(DISKNUM[0] == DRV_EMPTY);
     CHECK(WRITEPT[1] == 0);
@@ -373,6 +380,7 @@ static void test_fdc_state_keeps_mounted_backend(void) {
     fdc_finish_state_load();
     CHECK(dma.DMA_REDY == 8);
     CHECK(FDC.cmnd == 0 && FDC.type == 0);
+    CHECK(!event_enabled(&fdc_rw_event));  // 打ち切りで外れた
     // そのあとデータのポートを叩いても、セクタの外を読み書きしない (ASan が見る)
     for (int i = 0; i < 70000; i++) {
         (void)x1_fdc_r(0x0ffb);
@@ -491,20 +499,42 @@ static void test_d88_sector_outside_track_is_not_found(void) {
     }
 }
 
+static void test_d88_read_address_stays_in_track(void) {
+    reset_drives();
+    // 1 トラックに 2 セクタと言うのに 1 セクタしか無い。1 つ目の大きさはトラックの終わりまで
+    std::vector<BYTE> img = make_d88(0x00, 0x00);
+    img[0x2b0 + 4] = 2;
+    g_files["/fdd0.d88"] = img;
+    CHECK(x1_set_fd(0, 0, (LPSTR)"/fdd0.d88") == 0);
+    FDC.drv = 0; FDC.c = 0; FDC.h = 0; FDC.r = 1; FDC.media = 0;
+    CHECK(fdd_crc_d88() == 0);      // 1 つ目の ID は読める
+    CHECK(FDC.crc_dat[2] == 1);
+    CHECK(fdd_crc_d88() == 1);      // 2 つ目はトラックの外なので、読まずに失敗
+}
+
 static void test_raw_read_address_through_ports(void) {
     reset_drives();
     mount_raw(0, "/fdd0.2d", make_image(80, 2, 9, 512), 80, 2, 9, 2, 0);
-    x1_fdc_w(0x0ffc, 0x80);         // FDD0, モーター
+    x1_fdc_w(0x0ffc, 0x90);         // FDD0, モーター, 裏面
     FDC.media = 0;
     FDC.c = 5;
-    x1_fdc_w(0x0ff8, 0xc0);         // READ ADDRESS
-    BYTE got[6];
-    for (int i = 0; i < 6; i++) {
-        CHECK((fdd_stat_2d() & 0x03) == 0x03);
-        got[i] = x1_fdc_r(0x0ffb);
+    FDC.r = 0;                      // セクタのレジスタが 0 でも、返す ID は本当にあるセクタ
+    for (int round = 0; round < 10; round++) {
+        x1_fdc_w(0x0ff8, 0xc0);     // READ ADDRESS
+        BYTE got[6];
+        for (int i = 0; i < 6; i++) {
+            CHECK((fdd_stat_2d() & 0x03) == 0x03);
+            g_events.erase(&fdc_rw_event);  // 1 バイトの時間が過ぎた (事象が呼ばれた)
+            got[i] = x1_fdc_r(0x0ffb);
+        }
+        CHECK((fdd_stat_2d() & 0x02) == 0);
+        CHECK(got[0] == 5 && got[1] == 1 && got[2] >= 1 && got[2] <= 9 && got[3] == 2 && got[4] == 0 && got[5] == 0);
+        // その ID のセクタは読める
+        select_sector(0, 5, 1, got[2], 0x80, 0);
+        CHECK((fdd_stat_2d() & 0x10) == 0);
+        FDC.cmnd = 0;
     }
-    CHECK((fdd_stat_2d() & 0x02) == 0);
-    CHECK(got[0] == 5 && got[3] == 2);
+    x1_fdc_w(0x0ffc, 0x80);
     // 2HD の密度では ID が無い
     FDC.media = 1;
     x1_fdc_w(0x0ff8, 0xc0);
@@ -525,6 +555,7 @@ int main() {
     test_raw_geometry_change_cancels_restored_transfer();
     test_fd88_state_keeps_mounted_header();
     test_d88_sector_outside_track_is_not_found();
+    test_d88_read_address_stays_in_track();
     test_raw_read_address_through_ports();
     if (g_failures) {
         std::printf("%d failure(s)\n", g_failures);

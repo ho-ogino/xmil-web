@@ -661,13 +661,25 @@
         updateStatus('ライブラリに追加中: ' + file.name);
         try {
             var data = preloaded || await file.arrayBuffer();
-            if (window.XmilStorage) await window.XmilStorage.write(key, data);
-
-            var existingFav = (existingIdx >= 0) ? !!lib[existingIdx].favorite : false;
-            var entry = { key: key, name: file.name, type: type, ext: ext, size: file.size, addedAt: new Date().toISOString(), favorite: existingFav };
-            if (floppyFormat) entry.floppy = floppyFormat;
-            if (existingIdx >= 0) lib[existingIdx] = entry; else lib.push(entry);
-            saveLibrary(lib);
+            var commitEntry = async function() {
+                // FDD: 同じ項目がドライブに入っていれば、先に取り出して書き戻す
+                // (古いディスクの書き戻しが、新しい中身・形を上書きしないように)
+                if (type === 'fdd') {
+                    for (var sn in slotState) {
+                        if (slotState[sn] === key) await ejectSlot(sn);
+                    }
+                }
+                if (window.XmilStorage) await window.XmilStorage.write(key, data);
+                var current = getLibrary();
+                var idx = current.findIndex(function(e) { return e.key === key; });
+                var existingFav = (idx >= 0) ? !!current[idx].favorite : false;
+                var newEntry = { key: key, name: file.name, type: type, ext: ext, size: file.size, addedAt: new Date().toISOString(), favorite: existingFav };
+                if (floppyFormat) newEntry.floppy = floppyFormat;
+                if (idx >= 0) current[idx] = newEntry; else current.push(newEntry);
+                saveLibrary(current);
+                return newEntry;
+            };
+            var entry = (type === 'fdd') ? await runFddOperation(commitEntry) : await commitEntry();
             updateStatus('追加完了: ' + file.name);
             renderLibraryList();
             updateCapacityDisplay();
@@ -1018,10 +1030,25 @@
 
         // C++がVFSを更新した後にOPFSへ保存
         // flush 失敗してもスロット状態はクリアする（不整合防止）
+        // 書き戻しが既に走っていた時は、それが終わったあとにまだ書かれた分があれば、もう一度書き戻す
+        var flushedClean = true;
         try {
-            if (slotDirty[slotName]) await flushSlot(slotName);
+            for (var flushTry = 0; slotDirty[slotName] && flushTry < 5; flushTry++) {
+                await flushSlot(slotName);
+            }
+            if (slotDirty[slotName]) flushedClean = false;
         } catch(e) {
+            flushedClean = false;
             console.error('ejectSlot flush failed:', slotName, e);
+        }
+        // FDD: 書き戻しが済んだら、このマウントの VFS のファイルを消す (済まなければ残しておく)
+        if (isFddSlot(slotName) && flushedClean && slotVfsPath[slotName] && module && module.FS &&
+            window.XmilDiskContainer && window.XmilDiskContainer.isFloppyMountPath &&
+            window.XmilDiskContainer.isFloppyMountPath(slotVfsPath[slotName])) {
+            try { module.FS.unlink(slotVfsPath[slotName]); } catch(e) {}
+        }
+        if (!flushedClean && isFddSlot(slotName)) {
+            updateStatus('注意: ' + slotName + ' のディスクの書き戻しが済んでいません (変更が保存されていない可能性があります)');
         }
 
         // EMM: VFS ファイルも削除
@@ -1208,8 +1235,14 @@
                     vfsPath: slotVfsPath[slotName]
                 };
             }
+            var detachedPath = slotVfsPath.drive0;
             if (module && module._js_eject_disk) module._js_eject_disk(0);
             tx.detached = true;
+            // 書き戻しは上の flushAllDirty で済んでいる。このマウントの VFS のファイルを消す
+            if (module && module.FS && window.XmilDiskContainer && window.XmilDiskContainer.isFloppyMountPath &&
+                window.XmilDiskContainer.isFloppyMountPath(detachedPath)) {
+                try { module.FS.unlink(detachedPath); } catch(e) {}
+            }
             clearDrive0Bookkeeping();
             return tx;
         } catch (error) {
@@ -1435,15 +1468,19 @@
             return;
         }
 
-        // マウント中なら先にeject
-        for (var sn in slotState) {
-            if (slotState[sn] === key) await ejectSlotQueued(sn);
-        }
-
-        if (window.XmilStorage) {
-            try { await window.XmilStorage.remove(key); } catch(e) {}
-        }
-        saveLibrary(getLibrary().filter(function(e) { return e.key !== key; }));
+        // マウント中なら先にeject。FDD は入れ替えと同じ列で、列の中でマウントを確かめ直してから消す
+        // (読み込み中のマウントが、消した後に入ってしまわないように)
+        var removeEntry = async function() {
+            for (var sn in slotState) {
+                if (slotState[sn] === key) await ejectSlot(sn);
+            }
+            if (window.XmilStorage) {
+                try { await window.XmilStorage.remove(key); } catch(e) {}
+            }
+            saveLibrary(getLibrary().filter(function(e) { return e.key !== key; }));
+        };
+        if (entry.type === 'fdd') await runFddOperation(removeEntry);
+        else await removeEntry();
         renderLibraryList();
         updateCapacityDisplay();
         updateStatus('削除完了: ' + entry.name);

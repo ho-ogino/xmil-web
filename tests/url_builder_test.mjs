@@ -407,7 +407,7 @@ test('floppy mounts into one drive run one at a time', { skip: !hasBuiltApp }, a
         window.XmilCore.mountFromLibrary(keyA, 'drive1'),
         window.XmilCore.mountFromLibrary(keyB, 'drive1'),
       ]);
-      const mounted = window.Module.FS.readFile('/fdd1.2d');
+      const mounted = window.Module.FS.readFile(window.XmilCore.getSlotVfsPath().drive1);
       return {
         results, log, keyA, keyB,
         slot: window.XmilCore.getSlotState().drive1,
@@ -429,6 +429,69 @@ test('floppy mounts into one drive run one at a time', { skip: !hasBuiltApp }, a
   assert.deepEqual(result.storedA, [0x11, 0x11]);
   assert.equal(result.floppy.kind, 'raw');
   assert.equal(result.floppy.geometry.sectorsPerTrack, 16);
+});
+
+test('replacing a floppy keeps writes made while a write-back was already running', { skip: !hasBuiltApp }, async () => {
+  await page.goto(`${baseUrl}/xmillennium.html`);
+  await page.waitForFunction(() => window.Module?._js_insert_raw_disk && window.XmilCore
+    && !document.getElementById('main-content').classList.contains('hidden'), null, { timeout: 30_000 });
+  const result = await page.evaluate(async () => {
+    const keyA = (await window.XmilLibrary.addToLibrary(new File([new Uint8Array(327680)], 'A.2D'))).key;
+    const keyB = (await window.XmilLibrary.addToLibrary(new File([new Uint8Array(327680).fill(0x22)], 'B.2D'))).key;
+    await window.XmilCore.mountFromLibrary(keyA, 'drive1');
+    const pathA = window.XmilCore.getSlotVfsPath().drive1;
+    const poke = (offset, value) => {
+      const fd = window.Module.FS.open(pathA, 'r+');
+      window.Module.FS.write(fd, new Uint8Array([value]), 0, 1, offset);
+      window.Module.FS.close(fd);
+      window.XMillennium.onFddWrite(1);
+    };
+    // 1 回目の書き込み → 書き戻しを始め、最初の塊を読んだところで止める
+    poke(10, 0x41);
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    const originalWriteStream = window.XmilStorage.writeStream;
+    window.XmilStorage.writeStream = function(key, nextChunk) {
+      let first = true;
+      return originalWriteStream.call(this, key, async () => {
+        const chunk = await nextChunk();
+        if (first) { first = false; await gate; }
+        return chunk;
+      });
+    };
+    const inFlight = window.XmilCore.flushSlot('drive1');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    // 書き戻しが読んだ後に、同じ塊へ 2 回目の書き込み
+    poke(20, 0x42);
+    const replacing = window.XmilCore.mountFromLibrary(keyB, 'drive1');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    release();
+    await inFlight;
+    const mountedB = await replacing;
+    window.XmilStorage.writeStream = originalWriteStream;
+    const stored = new Uint8Array(await window.XmilStorage.read(keyA));
+    const out = {
+      mountedB,
+      slot: window.XmilCore.getSlotState().drive1 === keyB,
+      first: stored[10], second: stored[20],
+      oldFileRemoved: !window.Module.FS.analyzePath(pathA).exists,
+    };
+    // 入っている項目を消すと、取り出してから消える。同じ名前で入れ直すと、取り出してから中身が替わる
+    window.confirm = () => true;
+    await window.XmilLibrary.addToLibrary(new File([new Uint8Array(327680).fill(0x33)], 'B.2D'));
+    out.replaceEjected = window.XmilCore.getSlotState().drive1 === null;
+    out.replacedFirst = new Uint8Array(await window.XmilStorage.read(keyB))[0];
+    await window.XmilCore.mountFromLibrary(keyB, 'drive1');
+    await window.XmilLibrary.deleteFromLibrary(keyB);
+    out.deleteEjected = window.XmilCore.getSlotState().drive1 === null;
+    out.deleted = !window.XmilCore.getLibrary().some((e) => e.key === keyB);
+    localStorage.clear();
+    return out;
+  });
+  assert.deepEqual(result, {
+    mountedB: true, slot: true, first: 0x41, second: 0x42, oldFileRemoved: true,
+    replaceEjected: true, replacedFirst: 0x33, deleteEjected: true, deleted: true,
+  });
 });
 
 test('remote same-name import preserves normal OPFS bytes in a separate external namespace', { skip: !hasBuiltApp }, async () => {

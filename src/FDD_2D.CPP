@@ -18,6 +18,7 @@ static	WORD		sec_now[4] = {0, 0, 0, 0};
 static	BYTE		sec_write[4] = {0, 0, 0, 0};
 static	BYTE		sec_data[4][FDD2D_MAX_SECSIZE];
 static	BYTE		hole = 0;
+static	BYTE		addr_r[4] = {0, 0, 0, 0};		// READ ADDRESS で次に返すセクタ (回転のまね)
 static	FDD2D_GEOMETRY	raw_geom[4] = {
 	{40, 2, 16, 1, 0}, {40, 2, 16, 1, 0}, {40, 2, 16, 1, 0}, {40, 2, 16, 1, 0}
 };
@@ -233,10 +234,14 @@ const FDD2D_GEOMETRY *fdd_get_2d_geometry(short drv) {
 
 short fdd_crc_2d(void) {
 
+	// R はセクタのレジスタでなく、そのトラックに本当にあるセクタ (1〜spt を順に、D88 と同じく回転のまね)
+	short drv = FDC.drv;
+	BYTE spt = raw_geom[drv].spt ? raw_geom[drv].spt : 1;
+	addr_r[drv] = (BYTE)((addr_r[drv] % spt) + 1);
 	FDC.crc_dat[0] = FDC.c;
 	FDC.crc_dat[1] = FDC.h;
-	FDC.crc_dat[2] = FDC.r;
-	FDC.crc_dat[3] = raw_geom[FDC.drv].n;
+	FDC.crc_dat[2] = addr_r[drv];
+	FDC.crc_dat[3] = raw_geom[drv].n;
 	FDC.crc_dat[4] = 0;			// CRC(Lo)
 	FDC.crc_dat[5] = 0;			// CRC(Hi)
 	FDC.rreg = FDC.c;			// ??? ﾒﾙﾍﾝｳﾞｪｰﾙ
