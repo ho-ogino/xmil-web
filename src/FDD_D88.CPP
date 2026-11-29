@@ -587,6 +587,14 @@ void endoftrack(void) {
 	file_seek(hdr, 0, 0);
 	file_write(hdr, head, sizeof(D88_HEADER));
 	file_close(hdr);
+#ifdef __EMSCRIPTEN__
+	// トラックを書いた (フォーマット) ことを JS に知らせる (保存領域へ書き戻すため)
+	EM_ASM({
+		if (window.XMillennium && window.XMillennium.onFddWrite) {
+			window.XMillennium.onFddWrite($0);
+		}
+	}, (int)FDC.drv);
+#endif
 }
 
 

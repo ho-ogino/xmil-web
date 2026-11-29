@@ -237,6 +237,10 @@ short fdd_crc_2d(void) {
 	// R はセクタのレジスタでなく、そのトラックに本当にあるセクタ (1〜spt を順に、D88 と同じく回転のまね)
 	short drv = FDC.drv;
 	BYTE spt = raw_geom[drv].spt ? raw_geom[drv].spt : 1;
+	if ((FDC.c >= raw_geom[drv].cyl) || (FDC.h >= raw_geom[drv].heads) || (FDC.media != raw_geom[drv].hd)) {
+		ZeroMemory(FDC.crc_dat, 6);
+		return(1);					// そのトラック・密度に ID は無い
+	}
 	addr_r[drv] = (BYTE)((addr_r[drv] % spt) + 1);
 	FDC.crc_dat[0] = FDC.c;
 	FDC.crc_dat[1] = FDC.h;

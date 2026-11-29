@@ -583,10 +583,20 @@
     }
 
     // FDD の入れ替え・取り出しは 1 つずつ行う (保存領域を読んでいる間に、別の入れ替えが割り込まないように)
+    // 列が空なら、その場で始める (今までの同期的な入れ方と同じく、最初の await まではすぐ進む)
     var fddOperationTail = Promise.resolve();
+    var fddOperationsPending = 0;
     function runFddOperation(fn) {
-        var run = fddOperationTail.then(fn, fn);
-        fddOperationTail = run.then(function() {}, function() {});
+        var run;
+        fddOperationsPending++;
+        if (fddOperationsPending === 1) {
+            try { run = Promise.resolve(fn()); } catch(e) { run = Promise.reject(e); }
+        } else {
+            run = fddOperationTail.then(fn, fn);
+        }
+        // 終わったらすぐ数を戻す (呼んだ側の await より先に登録しておくので、続きの処理からは空に見える)
+        var settle = function() { fddOperationsPending--; };
+        fddOperationTail = run.then(settle, settle);
         return run;
     }
     function isFddSlot(slotName) {
@@ -661,6 +671,7 @@
         updateStatus('ライブラリに追加中: ' + file.name);
         try {
             var data = preloaded || await file.arrayBuffer();
+            var previousLibrary = getLibrary();
             var commitEntry = async function() {
                 // FDD: 同じ項目がドライブに入っていれば、先に取り出して書き戻す
                 // (古いディスクの書き戻しが、新しい中身・形を上書きしないように)
@@ -669,14 +680,26 @@
                         if (slotState[sn] === key) await ejectSlot(sn);
                     }
                 }
-                if (window.XmilStorage) await window.XmilStorage.write(key, data);
                 var current = getLibrary();
                 var idx = current.findIndex(function(e) { return e.key === key; });
                 var existingFav = (idx >= 0) ? !!current[idx].favorite : false;
                 var newEntry = { key: key, name: file.name, type: type, ext: ext, size: file.size, addedAt: new Date().toISOString(), favorite: existingFav };
                 if (floppyFormat) newEntry.floppy = floppyFormat;
                 if (idx >= 0) current[idx] = newEntry; else current.push(newEntry);
-                saveLibrary(current);
+                if (type === 'fdd') {
+                    // FDD: 中身と形 (floppy) は一緒に替える。項目の保存に失敗したら中身も書かない。
+                    // 中身の書き込みに失敗したら、項目を元に戻す
+                    saveProjectLibraryStrict(current);
+                    try {
+                        if (window.XmilStorage) await window.XmilStorage.write(key, data);
+                    } catch(e) {
+                        try { saveProjectLibraryStrict(previousLibrary); } catch(_) {}
+                        throw e;
+                    }
+                } else {
+                    if (window.XmilStorage) await window.XmilStorage.write(key, data);
+                    saveLibrary(current);
+                }
                 return newEntry;
             };
             var entry = (type === 'fdd') ? await runFddOperation(commitEntry) : await commitEntry();
@@ -1543,6 +1566,13 @@
             return Promise.resolve();
         }
 
+        // FDD: C の写しを VFS に書き出してから、どこまでの書き込みを保存するか (epoch) を決める。
+        // 間に JS の待ちを挟まないので、この epoch までの書き込みは必ず VFS に入っている
+        if (isFddSlot(slotName) && module && module._js_fdd_flush) {
+            if (module._js_fdd_flush() !== 0) {
+                return Promise.reject(new Error('FDD flush failed: C++ track buffers could not be written to VFS'));
+            }
+        }
         var pages = slotDirtyPages[slotName];
         slotDirtyPages[slotName] = null;
         var epochAtStart = slotDirtyEpoch[slotName] || 0;
@@ -4237,6 +4267,50 @@
     }
 
     // X1Pen 用: コントロール API
+    // 一時ディスクを入れる (X1Pen PROGRAM ディスク用)。呼ぶのは runFddOperation の中から
+    async function mountTempDiskNow(arrayBuffer, slotName) {
+        // 既存ディスクが通常マウントなら flush/eject して変更を保存
+        if (slotState[slotName] && (!isEphemeralSlot(slotName)
+            || !isX1PenTemporarySlot(slotName))) {
+            try { await ejectSlot(slotName); } catch(e) {}
+        }
+        var vfsPath = slotToVfsPath(slotName, 'd88');
+        var driveIndex = slotName === 'drive0' ? 0 : 1;
+        var image = new Uint8Array(arrayBuffer);
+        if (!module || !module.FS || !module._js_eject_disk) throw new Error('VFS is not available');
+        // The native eject flushes a dirty track of the disk in the drive into its backing
+        // file, which for a previous temporary disk is vfsPath: eject before overwriting it.
+        module._js_eject_disk(driveIndex);
+        try {
+            // Unlike writeFileToVFS, a failed write must stop the caller before it boots the drive
+            module.FS.writeFile(vfsPath, image);
+            if (module.ccall('js_insert_disk', 'number', ['string', 'number'], [vfsPath, driveIndex]) !== 0) {
+                throw new Error('Temporary disk image could not be inserted');
+            }
+            if (!buffersEqual(module.FS.readFile(vfsPath), image)) {
+                throw new Error('Temporary disk image was not written intact');
+            }
+        } catch (e) {
+            // Leave the drive empty rather than holding a partial image
+            module._js_eject_disk(driveIndex);
+            fddDiskType[driveIndex] = null;
+            slotState[slotName] = null;
+            slotVfsPath[slotName] = null;
+            slotEphemeral[slotName] = false;
+            slotDirty[slotName] = false;
+            slotDirtyPages[slotName] = null;
+            throw e;
+        }
+        fddDiskType[driveIndex] = (window.XmilDiskContainer && window.XmilDiskContainer.floppyLampType)
+            ? window.XmilDiskContainer.floppyLampType(image) : '2d';
+        slotState[slotName] = '__x1pen_temp__';
+        slotVfsPath[slotName] = vfsPath;
+        slotEphemeral[slotName] = true;
+        slotDirty[slotName] = false;
+        slotDirtyPages[slotName] = null;
+        // saveMountState() は呼ばない (一時マウント)
+}
+
     window.XmilControls = {
         // Reset
         iplReset: onIplResetClick,
@@ -4332,48 +4406,9 @@
         cmtFf:   function() { if (module && module._js_cmt_ff) module._js_cmt_ff(); },
         cmtRew:  function() { if (module && module._js_cmt_rew) module._js_cmt_rew(); },
 
-        // 一時ディスクマウント (X1Pen PROGRAM ディスク用)
-        mountTempDisk: async function(arrayBuffer, slotName) {
-            // 既存ディスクが通常マウントなら flush/eject して変更を保存
-            if (slotState[slotName] && (!isEphemeralSlot(slotName)
-                || !isX1PenTemporarySlot(slotName))) {
-                try { await ejectSlot(slotName); } catch(e) {}
-            }
-            var vfsPath = slotToVfsPath(slotName, 'd88');
-            var driveIndex = slotName === 'drive0' ? 0 : 1;
-            var image = new Uint8Array(arrayBuffer);
-            if (!module || !module.FS || !module._js_eject_disk) throw new Error('VFS is not available');
-            // The native eject flushes a dirty track of the disk in the drive into its backing
-            // file, which for a previous temporary disk is vfsPath: eject before overwriting it.
-            module._js_eject_disk(driveIndex);
-            try {
-                // Unlike writeFileToVFS, a failed write must stop the caller before it boots the drive
-                module.FS.writeFile(vfsPath, image);
-                if (module.ccall('js_insert_disk', 'number', ['string', 'number'], [vfsPath, driveIndex]) !== 0) {
-                    throw new Error('Temporary disk image could not be inserted');
-                }
-                if (!buffersEqual(module.FS.readFile(vfsPath), image)) {
-                    throw new Error('Temporary disk image was not written intact');
-                }
-            } catch (e) {
-                // Leave the drive empty rather than holding a partial image
-                module._js_eject_disk(driveIndex);
-                fddDiskType[driveIndex] = null;
-                slotState[slotName] = null;
-                slotVfsPath[slotName] = null;
-                slotEphemeral[slotName] = false;
-                slotDirty[slotName] = false;
-                slotDirtyPages[slotName] = null;
-                throw e;
-            }
-            fddDiskType[driveIndex] = (window.XmilDiskContainer && window.XmilDiskContainer.floppyLampType)
-                ? window.XmilDiskContainer.floppyLampType(image) : '2d';
-            slotState[slotName] = '__x1pen_temp__';
-            slotVfsPath[slotName] = vfsPath;
-            slotEphemeral[slotName] = true;
-            slotDirty[slotName] = false;
-            slotDirtyPages[slotName] = null;
-            // saveMountState() は呼ばない (一時マウント)
+        // 一時ディスクマウント (X1Pen PROGRAM ディスク用)。ライブラリからの入れ替えと同じ列に並ぶ
+        mountTempDisk: function(arrayBuffer, slotName) {
+            return runFddOperation(function() { return mountTempDiskNow(arrayBuffer, slotName); });
         },
 
         // EMM スロット操作

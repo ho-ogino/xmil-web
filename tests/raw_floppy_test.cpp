@@ -510,6 +510,18 @@ static void test_d88_read_address_stays_in_track(void) {
     CHECK(fdd_crc_d88() == 0);      // 1 つ目の ID は読める
     CHECK(FDC.crc_dat[2] == 1);
     CHECK(fdd_crc_d88() == 1);      // 2 つ目はトラックの外なので、読まずに失敗
+
+    // コントローラーから: ID が無い時はデータを出さず、DMA も待たせない
+    x1_fdc_w(0x0ffc, 0x80);
+    FDC.c = 0; FDC.media = 0;
+    g_events.clear();
+    dma.DMA_REDY = 0;
+    x1_fdc_w(0x0ff8, 0xc0);
+    CHECK(FDC.crc_off == 6);
+    CHECK(!event_enabled(&fdc_rw_event));
+    CHECK(dma.DMA_REDY == 8);
+    CHECK((fdd_stat_d88() & 0x02) == 0);
+    x1_fdc_w(0x0ffc, 0x00);
 }
 
 static void test_raw_read_address_through_ports(void) {
@@ -535,10 +547,21 @@ static void test_raw_read_address_through_ports(void) {
         FDC.cmnd = 0;
     }
     x1_fdc_w(0x0ffc, 0x80);
-    // 2HD の密度では ID が無い
+    // 2HD の密度では ID が無い: データを出さず、事象も予約しない
     FDC.media = 1;
+    g_events.clear();
+    dma.DMA_REDY = 0;
     x1_fdc_w(0x0ff8, 0xc0);
     CHECK(fdd_stat_2d() & 0x10);
+    CHECK((fdd_stat_2d() & 0x02) == 0);
+    CHECK(FDC.crc_off == 6);
+    CHECK(!event_enabled(&fdc_rw_event));
+    CHECK(dma.DMA_REDY == 8);
+    // トラックの外も同じ
+    FDC.media = 0;
+    FDC.c = 80;
+    x1_fdc_w(0x0ff8, 0xc0);
+    CHECK(FDC.crc_off == 6 && !event_enabled(&fdc_rw_event));
 }
 
 int main() {

@@ -449,18 +449,20 @@ test('replacing a floppy keeps writes made while a write-back was already runnin
     // 1 回目の書き込み → 書き戻しを始め、最初の塊を読んだところで止める
     poke(10, 0x41);
     let release;
+    let firstChunkRead;
     const gate = new Promise((resolve) => { release = resolve; });
+    const firstChunk = new Promise((resolve) => { firstChunkRead = resolve; });
     const originalWriteStream = window.XmilStorage.writeStream;
     window.XmilStorage.writeStream = function(key, nextChunk) {
       let first = true;
       return originalWriteStream.call(this, key, async () => {
         const chunk = await nextChunk();
-        if (first) { first = false; await gate; }
+        if (first) { first = false; firstChunkRead(); await gate; }
         return chunk;
       });
     };
     const inFlight = window.XmilCore.flushSlot('drive1');
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await firstChunk;  // 書き戻しが最初の塊 (offset 10・20 を含む) を読み終えた
     // 書き戻しが読んだ後に、同じ塊へ 2 回目の書き込み
     poke(20, 0x42);
     const replacing = window.XmilCore.mountFromLibrary(keyB, 'drive1');
@@ -481,6 +483,18 @@ test('replacing a floppy keeps writes made while a write-back was already runnin
     await window.XmilLibrary.addToLibrary(new File([new Uint8Array(327680).fill(0x33)], 'B.2D'));
     out.replaceEjected = window.XmilCore.getSlotState().drive1 === null;
     out.replacedFirst = new Uint8Array(await window.XmilStorage.read(keyB))[0];
+    // 項目の保存に失敗したら、中身も替えない (中身と形を一緒に替える)
+    const originalSetItem = Storage.prototype.setItem;
+    Storage.prototype.setItem = function(name, value) {
+      if (name === 'xmil_library') throw new DOMException('quota', 'QuotaExceededError');
+      return originalSetItem.call(this, name, value);
+    };
+    try {
+      out.failedReplace = await window.XmilLibrary.addToLibrary(new File([new Uint8Array(327680).fill(0x44)], 'B.2D'));
+    } finally {
+      Storage.prototype.setItem = originalSetItem;
+    }
+    out.bytesKept = new Uint8Array(await window.XmilStorage.read(keyB))[0];
     await window.XmilCore.mountFromLibrary(keyB, 'drive1');
     await window.XmilLibrary.deleteFromLibrary(keyB);
     out.deleteEjected = window.XmilCore.getSlotState().drive1 === null;
@@ -490,7 +504,8 @@ test('replacing a floppy keeps writes made while a write-back was already runnin
   });
   assert.deepEqual(result, {
     mountedB: true, slot: true, first: 0x41, second: 0x42, oldFileRemoved: true,
-    replaceEjected: true, replacedFirst: 0x33, deleteEjected: true, deleted: true,
+    replaceEjected: true, replacedFirst: 0x33, failedReplace: null, bytesKept: 0x33,
+    deleteEjected: true, deleted: true,
   });
 });
 

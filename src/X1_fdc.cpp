@@ -324,6 +324,25 @@ X1_IOW x1_fdc_w(WORD port, BYTE value) {
 				break;
 
 			case 0xc:							// ﾘｰﾄﾞ ｱﾄﾞﾚｽ
+				{
+					// 先に ID を作り、ID が無ければ (トラックの外・密度違い・壊れたセクタ) データを出さない
+					short noid = 1;
+					switch(DISKNUM[FDC.drv]) {
+						case DRV_EMPTY:
+							break;
+						case DRV_FMT2D:
+							noid = fdd_crc_2d();
+							break;
+						default:
+							noid = fdd_crc_d88();
+							break;
+					}
+					if (noid) {
+						FDC.crc_off = 6;
+						dma.DMA_REDY = 8;
+						break;
+					}
+				}
 				FDC.crc_off = 0;
 #if T_TUNE
 				if (FDC.motor) {
@@ -339,16 +358,6 @@ X1_IOW x1_fdc_w(WORD port, BYTE value) {
 					}
 				}
 #endif
-				switch(DISKNUM[FDC.drv]) {
-					case DRV_EMPTY:
-						break;
-					case DRV_FMT2D:
-						fdd_crc_2d();
-						break;
-					default:
-						fdd_crc_d88();
-						break;
-				}
 				break;
 
 			case 0xd:						// ﾌｫｰｽ.ｲﾝﾀﾗﾌﾟﾄ
