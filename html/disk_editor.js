@@ -79,6 +79,17 @@
         }
         if (!data) { alert('ファイルデータが空です'); return; }
 
+        // FDD: 入れ替えの途中の形は、編集で中身が変わる前に確かな形にして保存する
+        if (entry.type === 'fdd' && entry.floppy && entry.floppy.pending) {
+            try {
+                entry = Object.assign({}, entry);
+                entry.floppy = window.XmilCore.settleLibraryFloppyFormat(libraryKey, data);
+            } catch(e) {
+                alert('ディスクの形を保存できなかったので、編集を始めません: ' + e.message);
+                return;
+            }
+        }
+
         // コンテナ解析
         var container = window.XmilDiskContainer.openContainer(data, entry.name, entry.type, entry.floppy);
         if (!container) {

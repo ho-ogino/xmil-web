@@ -561,14 +561,8 @@ test('a failed floppy replace restores only its own library entry', { skip: !has
   });
 });
 
-test('a floppy replace cut off before its bytes are written keeps the format of the stored bytes', { skip: !hasBuiltApp }, async () => {
-  await page.goto(`${baseUrl}/xmillennium.html`);
-  const ready = () => page.waitForFunction(() => window.Module?._js_insert_raw_disk && window.XmilCore
-    && !document.getElementById('main-content').classList.contains('hidden'), null, { timeout: 30_000 });
-  await ready();
-  const started = await page.evaluate(async () => {
-    window.confirm = () => true;
-    // 元は BPB が 80×2×8×512 と言う 655,360 バイト
+const FLOPPY_8X512_SETUP = `
+  window.makeBpb8x512 = () => {
     const old = new Uint8Array(655360);
     const v = new DataView(old.buffer);
     old.set([0xEB, 0xFE, 0x90], 0);
@@ -576,25 +570,52 @@ test('a floppy replace cut off before its bytes are written keeps the format of 
     v.setUint16(0x11, 112, true); v.setUint16(0x13, 1280, true); old[0x15] = 0xFB;
     v.setUint16(0x16, 2, true); v.setUint16(0x18, 8, true); v.setUint16(0x1A, 2, true);
     old.set([0xFB, 0xFF, 0xFF], 512); old.set([0xFB, 0xFF, 0xFF], 1536);
-    const key = (await window.XmilLibrary.addToLibrary(new File([old], 'A.IMG'))).key;
-    // ゲストがブートセクタを消して、書き戻した (中身から決めると 16×256 になる)
-    old.fill(0, 0, 512);
-    await window.XmilStorage.write(key, old.buffer);
-    // BPB の無い同じ大きさのディスクに入れ替える。中身を書き終える前に止まる
-    const next = new Uint8Array(655360).fill(0x5a);
+    return old;
+  };
+`;
+
+async function waitForEmulator() {
+  await page.waitForFunction(() => window.Module?._js_insert_raw_disk && window.XmilCore
+    && !document.getElementById('main-content').classList.contains('hidden'), null, { timeout: 30_000 });
+  await page.evaluate(FLOPPY_8X512_SETUP);
+}
+
+// 同じ名前のディスクへの入れ替えを始め、中身を書き終える前に止める (形が pending になるまで待つ)
+async function startCutOffReplace(key, fill) {
+  return page.evaluate(async ({ key, fill }) => {
+    window.confirm = () => true;
+    const before = JSON.stringify(window.XmilCore.getLibrary().find((e) => e.key === key).floppy);
     window.XmilStorage.write = () => new Promise(() => {});
-    window.XmilLibrary.addToLibrary(new File([next], 'A.IMG'));
+    window.XmilLibrary.addToLibrary(new File([new Uint8Array(655360).fill(fill)], 'A.IMG'));
     for (let i = 0; i < 100; i++) {
       const entry = window.XmilCore.getLibrary().find((e) => e.key === key);
-      if (entry?.floppy?.pending) return { key, pendingSpt: entry.floppy.geometry.sectorsPerTrack };
+      if (entry?.floppy?.pending && JSON.stringify(entry.floppy) !== before) {
+        return entry.floppy.geometry.sectorsPerTrack;
+      }
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
-    return { key, pendingSpt: null };
+    return null;
+  }, { key, fill });
+}
+
+test('floppy replaces cut off before their bytes are written keep the format of the stored bytes', { skip: !hasBuiltApp }, async () => {
+  await page.goto(`${baseUrl}/xmillennium.html`);
+  await waitForEmulator();
+  // 元は BPB が 80×2×8×512 と言う 655,360 バイト。ゲストがブートセクタを消して書き戻した (中身から決めると 16×256)
+  const key = await page.evaluate(async () => {
+    window.confirm = () => true;
+    const old = window.makeBpb8x512();
+    const key = (await window.XmilLibrary.addToLibrary(new File([old], 'A.IMG'))).key;
+    old.fill(0, 0, 512);
+    await window.XmilStorage.write(key, old.buffer);
+    return key;
   });
-  assert.deepEqual(started, { key: started.key, pendingSpt: 16 });
-  // タブが閉じた (読み直した)。中身は古いまま
-  await page.reload();
-  await ready();
+  // BPB の無い同じ大きさのディスクへの入れ替えが、2 回続けて途中で止まる (間にマウントしない)
+  for (const fill of [0x5a, 0x6b]) {
+    assert.equal(await startCutOffReplace(key, fill), 16);
+    await page.reload();
+    await waitForEmulator();
+  }
   const result = await page.evaluate(async (key) => {
     const mounted = await window.XmilCore.mountFromLibrary(key, 'drive1');
     const entry = window.XmilCore.getLibrary().find((e) => e.key === key);
@@ -603,8 +624,40 @@ test('a floppy replace cut off before its bytes are written keeps the format of 
     await window.XmilCore.ejectSlot('drive1');
     localStorage.clear();
     return out;
-  }, started.key);
+  }, key);
   assert.deepEqual(result, { mounted: true, pending: false, spt: 8, sectorSize: 512 });
+});
+
+test('the disk editor settles a pending floppy format before the bytes change', { skip: !hasBuiltApp }, async () => {
+  await page.goto(`${baseUrl}/xmillennium.html`);
+  await waitForEmulator();
+  const result = await page.evaluate(async () => {
+    window.confirm = () => true;
+    window.alert = () => {};
+    const old = window.makeBpb8x512();
+    const key = (await window.XmilLibrary.addToLibrary(new File([old], 'A.IMG'))).key;
+    const previous = window.XmilCore.getLibrary().find((e) => e.key === key).floppy;
+    // 新しい中身 (BPB 無し、16×256) は書き終えたが、形は pending のまま残った
+    const next = new Uint8Array(655360);
+    await window.XmilLibrary.addToLibrary(new File([next], 'A.IMG'));
+    const lib = window.XmilCore.getLibrary();
+    const entry = lib.find((e) => e.key === key);
+    entry.floppy = { ...entry.floppy, pending: { digest: window.XmilDiskContainer.floppyBytesDigest(next), previous } };
+    window.XmilCore.saveLibrary(lib);
+    // エディタで開く → 形が確かなものになる。その後で中身を書き換えても、形は変わらない
+    await window.XmilDiskEditor.openEditor(key);
+    const settled = window.XmilCore.getLibrary().find((e) => e.key === key).floppy;
+    const edited = next.slice();
+    edited[1000] = 0x77;
+    await window.XmilStorage.write(key, edited.buffer);
+    const mounted = await window.XmilCore.mountFromLibrary(key, 'drive1');
+    const after = window.XmilCore.getLibrary().find((e) => e.key === key).floppy;
+    await window.XmilCore.ejectSlot('drive1');
+    localStorage.clear();
+    return { settledPending: !!settled.pending, settledSpt: settled.geometry.sectorsPerTrack, mounted,
+             afterSpt: after.geometry.sectorsPerTrack, afterSize: after.geometry.sectorSize };
+  });
+  assert.deepEqual(result, { settledPending: false, settledSpt: 16, mounted: true, afterSpt: 16, afterSize: 256 });
 });
 
 test('remote same-name import preserves normal OPFS bytes in a separate external namespace', { skip: !hasBuiltApp }, async () => {

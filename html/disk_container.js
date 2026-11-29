@@ -393,6 +393,14 @@
         return (pending && typeof pending === 'object' && pending.previous) ? pending.previous : null;
     }
 
+    // 入れ替えの途中の形 (pending) を、今ある中身で確かな形にする (pending でなければそのまま)。
+    // 読めない中身なら null (次は中身から決める)
+    function settleFloppyFormat(arrayBuffer, stored) {
+        if (!stored || !stored.pending) return stored || null;
+        var cls = classifyWithStoredFormat(arrayBuffer, stored);
+        return (cls && cls.kind !== 'reject') ? floppyFormatForLibrary(cls) : null;
+    }
+
     // ライブラリに覚えておいた形で読む (中身から決め直さない。ゲストがブートセクタを書き換えても形は変わらない)。
     // 覚えた形が無ければ中身から決める。返り値は classifyFloppyImage と同じ形
     function classifyWithStoredFormat(arrayBuffer, stored) {
@@ -835,6 +843,7 @@
         classifyWithStoredFormat: classifyWithStoredFormat,
         floppyFormatForLibrary: floppyFormatForLibrary,
         floppyBytesDigest: floppyBytesDigest,
+        settleFloppyFormat: settleFloppyFormat,
         insertFloppyImage: insertFloppyImage,
         isFloppyMountPath: isFloppyMountPath,
         floppyLampType: floppyLampType,

@@ -9,7 +9,7 @@ const require = createRequire(import.meta.url);
 require('../html/disk_container.js');
 require('../html/disk_fs.js');
 
-const { classifyFloppyImage, classifyWithStoredFormat, floppyFormatForLibrary, floppyBytesDigest, openContainer, insertFloppyImage,
+const { classifyFloppyImage, classifyWithStoredFormat, floppyFormatForLibrary, floppyBytesDigest, settleFloppyFormat, openContainer, insertFloppyImage,
   RawFloppyContainer, FDD_EXTENSIONS } = globalThis.XmilDiskContainer;
 
 // ---------------------------------------------------------------------------
@@ -303,6 +303,13 @@ test('a pending library format follows the bytes that are actually stored', () =
   // 見分けは中身ごとに違う
   assert.notEqual(floppyBytesDigest(newBytes), floppyBytesDigest(oldBytes));
   assert.equal(floppyBytesDigest(newBytes), floppyBytesDigest(newBytes.buffer));
+
+  // 確かな形にする: 中身に合う方を、pending の無い形で返す
+  assert.deepEqual(settleFloppyFormat(buf(oldBytes), pending), previous);
+  assert.deepEqual(settleFloppyFormat(buf(newBytes), pending), next);
+  assert.equal(settleFloppyFormat(buf(oldBytes), previous), previous);
+  assert.equal(settleFloppyFormat(buf(oldBytes), null), null);
+  assert.equal(settleFloppyFormat(new ArrayBuffer(1000), { ...next, pending: { digest: 'x', previous: null } }), null);
 });
 
 test('FDD extensions cover the raw names', () => {

@@ -572,14 +572,28 @@
         return window.XmilDiskContainer.insertFloppyImage(module, driveIndex, bytes, displayName, storedFloppy);
     }
 
-    // 形を覚えていない古い項目 (または中身の入れ替えが済んだと確かめられなかった項目) に、入れた時に決めた形を覚えさせる
+    // 形を覚えていない古い項目に、入れた時に決めた形を覚えさせる
     function rememberFloppyFormat(key, floppy) {
         if (!floppy) return;
         var lib = getLibrary();
         var item = lib.find(function(e) { return e.key === key; });
-        if (!item || (item.floppy && !item.floppy.pending)) return;
+        if (!item || item.floppy) return;
         item.floppy = floppy;
         saveLibrary(lib);
+    }
+
+    // 入れ替えの途中の形 (pending) を、今ある中身 (bytes) で確かな形にして保存する。
+    // 中身を書き換える前・中身を入れる前に呼ぶ (書き換えた後では、どちらの中身か見分けられない)。
+    // 保存できなければ例外 (呼んだ側は中身に触らない)。返り値はその項目の形 (無ければ null)
+    function settleLibraryFloppyFormat(key, bytes) {
+        var lib = getLibrary();
+        var item = lib.find(function(e) { return e.key === key; });
+        if (!item) return null;
+        if (!item.floppy || !item.floppy.pending) return item.floppy || null;
+        var settled = window.XmilDiskContainer.settleFloppyFormat(bytes, item.floppy);
+        if (settled) item.floppy = settled; else delete item.floppy;
+        saveProjectLibraryStrict(lib);
+        return settled;
     }
 
     // FDD の入れ替え・取り出しは 1 つずつ行う (保存領域を読んでいる間に、別の入れ替えが割り込まないように)
@@ -689,8 +703,11 @@
                 // 中身の見分けで、新しい形か前の形かを選ぶ
                 if (floppyFormat && type === 'fdd') {
                     var previousFloppy = (previousEntry && previousEntry.floppy) ? cloneLibraryEntry(previousEntry.floppy) : null;
-                    // 前の形も入れ替えの途中なら、その一つ前までは持たない (重ねすぎない)
-                    if (previousFloppy && previousFloppy.pending && previousFloppy.pending.previous) delete previousFloppy.pending.previous;
+                    // 前の形も入れ替えの途中なら、今ある中身で先に確かな形にしてから持つ
+                    if (previousFloppy && previousFloppy.pending) {
+                        var storedBytes = window.XmilStorage ? await window.XmilStorage.read(key) : null;
+                        previousFloppy = storedBytes ? window.XmilDiskContainer.settleFloppyFormat(storedBytes, previousFloppy) : null;
+                    }
                     newEntry.floppy = Object.assign({}, floppyFormat, {
                         pending: { digest: window.XmilDiskContainer.floppyBytesDigest(data), previous: previousFloppy }
                     });
@@ -934,6 +951,18 @@
         var data = await window.XmilStorage.read(key);
         if (!data) { alert('ストレージからファイルを読み込めませんでした: ' + entry.name); return false; }
 
+        // FDD: 入れ替えの途中の形は、入れる前に (ゲストが書き換える前に) 今ある中身で確かな形にして保存する
+        if (entry.type === 'fdd' && entry.floppy && entry.floppy.pending) {
+            try {
+                entry = Object.assign({}, entry);
+                entry.floppy = settleLibraryFloppyFormat(key, data);
+            } catch(e) {
+                console.error('settleLibraryFloppyFormat failed:', e);
+                updateStatus('マウント失敗: ' + entry.name + ': ディスクの形を保存できませんでした');
+                return false;
+            }
+        }
+
         var vfsPath;
         if (slotName === 'drive0' || slotName === 'drive1') {
             // FDD: 形 (D88 / べた) は中身で決め、VFS のパス (/fdd0.d88 か /fdd0.2d) も決める。
@@ -944,7 +973,7 @@
                 var inserted = insertFloppyToDrive(driveIndex, new Uint8Array(data), entry.name, entry.floppy);
                 vfsPath = inserted.vfsPath;
                 fddDiskType[driveIndex] = inserted.fddType;
-                if (!entry.floppy || entry.floppy.pending) rememberFloppyFormat(key, inserted.floppy);
+                if (!entry.floppy) rememberFloppyFormat(key, inserted.floppy);
             } catch(e) {
                 console.error('FDD mount failed:', slotName, e);
                 fddDiskType[driveIndex] = null;
@@ -1378,12 +1407,17 @@
                 addedAt: new Date().toISOString(),
                 favorite: false,
                 x1penProject: true,
-                floppy: tx.entry.floppy || null,
+                floppy: window.XmilDiskContainer.settleFloppyFormat(tx.bytes, tx.entry.floppy || null),
                 sourceKey: tx.entry.key,
                 sourceHash: tx.hash,
                 projectCreatedAt: new Date().toISOString()
             };
             library.push(targetEntry);
+        }
+        // 中身を書き換えるので、入れ替えの途中の形は、元の中身で確かな形にしておく
+        if (targetEntry.floppy && targetEntry.floppy.pending) {
+            targetEntry.floppy = window.XmilDiskContainer.settleFloppyFormat(tx.bytes, targetEntry.floppy);
+            if (!targetEntry.floppy) delete targetEntry.floppy;
         }
         targetEntry.size = bytes.byteLength;
         targetEntry.projectMode = projectMode;
@@ -5128,6 +5162,7 @@
         touchRemoteLibraryEntry: touchRemoteLibraryEntry,
         syncExternalLibraryEntrySize: syncExternalLibraryEntrySize,
         saveLibrary:       saveLibrary,
+        settleLibraryFloppyFormat: settleLibraryFloppyFormat,
         renderLibraryList: renderLibraryList,
         updateStatus:      updateStatus,
         // ステートセーブ/ロード
