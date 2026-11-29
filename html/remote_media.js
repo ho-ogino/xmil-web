@@ -80,6 +80,16 @@
         return null;
     }
 
+    // mountFromLibrary() は入らなかった時に false を返す (読めないディスク・ドライブが断った等。Share モードは null)。
+    // そのときは、ほかの失敗と同じく failures に載せる
+    async function mountOrFail(core, entry, slot) {
+        var mounted = await core.mountFromLibrary(entry.key, slot);
+        var state = (typeof core.getSlotState === 'function') ? core.getSlotState() : null;
+        if (mounted === false || mounted === null || (state && state[slot] !== entry.key)) {
+            fail('MOUNT_FAILED', (entry.name || 'メディア') + ' を ' + slot + ' に入れられませんでした');
+        }
+    }
+
     function validateOpaque(value, minimum) {
         return typeof value === 'string'
             && value.length >= minimum
@@ -444,7 +454,7 @@
                     if (core && typeof core.touchRemoteLibraryEntry === 'function') {
                         stored = core.touchRemoteLibraryEntry(sourceId, remoteState) || stored;
                     }
-                    if (item.slot) await core.mountFromLibrary(stored.key, item.slot);
+                    if (item.slot) await mountOrFail(core, stored, item.slot);
                     successes.push({ entry: stored, slot: item.slot, filename: stored.name,
                         reused: true, remoteState: remoteState });
                     if (remoteState === 'changed') mostImportantRemoteState = 'changed';
@@ -482,7 +492,7 @@
                     fail('LIBRARY_ADD_FAILED', 'ライブラリに追加できませんでした'
                         + (limit ? '（' + limit + 'MiB上限）' : ''));
                 }
-                if (item.slot) await core.mountFromLibrary(entry.key, item.slot);
+                if (item.slot) await mountOrFail(core, entry, item.slot);
                 successes.push({ entry: entry, slot: item.slot, filename: filename,
                     reused: false, remoteState: 'unchanged' });
             } catch (error) {

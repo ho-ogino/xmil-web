@@ -786,7 +786,7 @@
         return committedEntry;
     }
 
-    // ライブラリからスロットにマウント
+    // ライブラリからスロットにマウント。入ったら true、入らなかったら false (Share モードで断った時は null)
     async function mountFromLibrary(key, slotName) {
         if (isEphemeralX1PenShare()) {
             var message = 'Share モードでは保存済みメディアをマウントできません';
@@ -797,12 +797,12 @@
         }
         if (projectDiskTransaction) throw new Error('X1Penプロジェクトディスクの更新中はメディアを変更できません');
         var entry = getLibrary().find(function(e) { return e.key === key; });
-        if (!entry) { alert('ファイルが見つかりません'); return; }
+        if (!entry) { alert('ファイルが見つかりません'); return false; }
 
         // タイプガード
         if (entry.type !== SLOT_TYPES[slotName]) {
             console.error('Type mismatch: cannot mount', entry.type, 'to slot', slotName);
-            return;
+            return false;
         }
 
         // 同一ファイルが他スロットにマウント中なら先にeject (二重マウント防止)
@@ -816,16 +816,16 @@
         if (slotState[slotName]) await ejectSlot(slotName);
 
         // OPFS → VFS
-        if (!window.XmilStorage) { alert('ストレージが初期化されていません'); return; }
+        if (!window.XmilStorage) { alert('ストレージが初期化されていません'); return false; }
         var data = await window.XmilStorage.read(key);
-        if (!data) { alert('ストレージからファイルを読み込めませんでした: ' + entry.name); return; }
+        if (!data) { alert('ストレージからファイルを読み込めませんでした: ' + entry.name); return false; }
 
         var vfsPath;
         if (slotName === 'drive0' || slotName === 'drive1') {
             // FDD: 形 (D88 / べた) は中身で決め、VFS のパス (/fdd0.d88 か /fdd0.2d) も決める。
             // 前のディスクは上の ejectSlot() で、C の取り出し → 保存領域への書き戻し → 片付けまで済んでいる
             var driveIndex = slotName === 'drive0' ? 0 : 1;
-            if (!module) { updateStatus('エミュレーターの準備ができていません: ' + entry.name); return; }
+            if (!module) { updateStatus('エミュレーターの準備ができていません: ' + entry.name); return false; }
             try {
                 var inserted = insertFloppyToDrive(driveIndex, new Uint8Array(data), entry.name);
                 vfsPath = inserted.vfsPath;
@@ -835,7 +835,7 @@
                 fddDiskType[driveIndex] = null;
                 updateStatus('マウント失敗: ' + (e && e.message ? e.message : entry.name));
                 updateSlotUI(slotName, null);
-                return;
+                return false;
             }
         } else {
             // ext フォールバック (古いデータで ext が欠落している場合)
@@ -860,7 +860,7 @@
                     var cmtFreq = (module._js_get_cmt_freq ? module._js_get_cmt_freq() >>> 0 : 1);
                     if (cmtFreq === 0) {
                         updateStatus('テープロード失敗: ' + entry.name + ' (対応していない形式の可能性があります)');
-                        return;  // slotState を更新しない
+                        return false;  // slotState を更新しない
                     }
                 } else if (slotName.startsWith('emm')) {
                     // EMM: VFS にファイルが配置済み → C++ エラーフラグ/キャッシュ無効化
@@ -882,6 +882,7 @@
         updateSlotUI(slotName, entry.name);
         renderLibraryList();
         updateStatus('マウント完了: ' + entry.name + ' → ' + slotName);
+        return true;
     }
 
     // URL launch intents may allocate zero-filled EMM for this document only.

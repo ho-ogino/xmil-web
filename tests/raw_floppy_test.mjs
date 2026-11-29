@@ -162,6 +162,33 @@ test('trailing bytes and truncation', () => {
   result = classifyFloppyImage(buf(truncated));
   assert.equal(result.kind, 'reject');
   assert.match(result.reason, /途中で切れています/);
+
+  // 切れた長さが表の別の形 (X1 2DD 640KB) と同じでも、切れていると判る
+  result = classifyFloppyImage(buf(bpbImage(LSX['2DD'], 655360)));
+  assert.equal(result.kind, 'reject');
+  assert.match(result.reason, /途中で切れています/);
+});
+
+test('D88 headers: blank disks and old 0x2A0 headers are D88, out-of-range track pointers are not', () => {
+  // ヘッダーだけの空のディスク (フォーマットで足される)
+  const blank = new Uint8Array(0x2B0);
+  new DataView(blank.buffer).setUint32(0x1C, 0x2B0, true);
+  assert.equal(classifyFloppyImage(buf(blank)).kind, 'd88');
+  assert.equal(openContainer(buf(blank), 'BLANK.D88', 'fdd').constructor.name, 'D88Container');
+
+  // トラックの位置がディスクの外
+  const bad = minimalD88(0x00);
+  new DataView(bad.buffer).setUint32(0x20, bad.length + 16, true);
+  assert.notEqual(classifyFloppyImage(buf(bad)).kind, 'd88');
+
+  // ヘッダーが 0x2A0 バイトの古い D88 (トラックの表が 160 個、0x2A0 からトラック)
+  const old = new Uint8Array(0x2A0 + 16 + 256);
+  const v = new DataView(old.buffer);
+  v.setUint32(0x1C, old.length, true);
+  v.setUint32(0x20, 0x2A0, true);
+  old.set([0, 0, 1, 1, 1, 0], 0x2A0);
+  v.setUint16(0x2A0 + 14, 256, true);
+  assert.equal(classifyFloppyImage(buf(old)).kind, 'd88');
 });
 
 test('other formats with headers are rejected, D88 under raw names stays D88', () => {
@@ -294,6 +321,36 @@ test('insertFloppyImage leaves the drive empty when the core refuses the disk', 
 // ---------------------------------------------------------------------------
 // 外部メディアの拡張子
 // ---------------------------------------------------------------------------
+
+test('URL launch reports a floppy that could not be mounted as a failure', async () => {
+  const source = await readFile(new URL('../html/remote_media.js', import.meta.url), 'utf8');
+  const location = { href: 'https://xmil.example/xmillennium.html', pathname: '/xmillennium.html', search: '', hash: '' };
+  const context = { URL, URLSearchParams, TextEncoder, TextDecoder, Uint8Array, Response, Headers, crypto: globalThis.crypto, atob, btoa, location, history: { replaceState() { location.hash = ''; } }, setTimeout, clearTimeout };
+  context.window = context;
+  vm.runInNewContext(source, context, { filename: 'remote_media.js' });
+  const api = context.XmilRemoteMedia;
+  location.hash = '#media=' + api.encodeIntent([{ url: 'https://drive.google.com/file/d/AbCdEfGhIjKlMnOpQrStUv/view', slot: 'drive1' }]);
+  class FakeFile {
+    constructor(parts, name) { this.parts = parts; this.name = name; this.size = parts[0].byteLength; }
+    async arrayBuffer() { return this.parts[0]; }
+  }
+  const core = {
+    async addRemoteToLibrary(file) { return { key: 'remote-key', name: file.name }; },
+    async mountFromLibrary() { return false; },
+    getSlotState() { return { drive1: null }; },
+    updateStatus() {},
+  };
+  const result = await api.consumeLaunchRequest(core, {
+    location,
+    FileCtor: FakeFile,
+    fetchImpl: async () => new Response(new Uint8Array([1, 2, 3]), {
+      headers: { 'X-Disk-Filename': encodeURIComponent('BAD.IMG') },
+    }),
+  });
+  assert.equal(result.successes.length, 0);
+  assert.equal(result.failures.length, 1);
+  assert.match(result.failures[0].error.message, /入れられませんでした/);
+});
 
 test('remote media treats raw floppy extensions as FDD', async () => {
   const source = await readFile(new URL('../html/remote_media.js', import.meta.url), 'utf8');

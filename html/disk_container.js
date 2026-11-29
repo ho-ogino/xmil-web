@@ -196,15 +196,26 @@
         return null;
     }
 
+    // D88 のヘッダーとして正しいか。
+    // - 大きさ (0x1C) はヘッダー以上・ファイル以下 (ヘッダーだけの空のディスクも D88)
+    // - トラックの位置は、0 か、ヘッダーの後ろでディスクの中。ヘッダーが 0x2A0 バイトの古い D88 は
+    //   トラックの表が 160 個なので、最初のトラックより前にある項目だけを見る
+    var D88_MIN_HEADER_SIZE = 0x2A0;
     function isValidD88Header(buf, view, byteLength) {
         if (byteLength < D88_HEADER_SIZE) return false;
         var fdSize = view.getUint32(0x1C, true);
         var fdType = buf[0x1B];
-        var trackPtr0 = view.getUint32(0x20, true);
-        return fdSize > D88_HEADER_SIZE &&
-            fdSize <= byteLength &&
-            D88_VALID_FD_TYPES.indexOf(fdType) >= 0 &&
-            (trackPtr0 === 0 || trackPtr0 >= D88_HEADER_SIZE);
+        if (D88_VALID_FD_TYPES.indexOf(fdType) < 0) return false;
+        if (fdSize < D88_HEADER_SIZE || fdSize > byteLength) return false;
+        // トラックの表は、最初のトラックの位置 (いちばん小さい位置) の手前まで
+        var tableEnd = D88_HEADER_SIZE;
+        for (var t = 0; t < D88_TRACK_COUNT && 0x20 + t * 4 < tableEnd; t++) {
+            var p = view.getUint32(0x20 + t * 4, true);
+            if (p === 0) continue;
+            if (p < D88_MIN_HEADER_SIZE || p >= fdSize) return false;
+            if (p < tableEnd) tableEnd = p;
+        }
+        return true;
     }
 
     function startsWithAscii(buf, text) {
@@ -289,9 +300,13 @@
             return { kind: 'reject', reason: foreign + 'のファイルです。べたのディスクイメージではないので読めません' };
         }
 
-        // 3. BPB (余りが 1 トラック分より小さければ、表より先に効く)
+        // 3. BPB (余りが 1 トラック分より小さければ、表より先に効く)。
+        //    BPB が言う大きさよりファイルが短ければ、途中で切れている (表の別の形と同じ大きさでも)
         var bpb = parseBpbGeometry(buf);
-        var bpbTruncated = false;
+        if (bpb && geometryBytes(bpb) > size) {
+            return { kind: 'reject', reason: 'ディスクイメージが途中で切れています (' + formatSize(size) + ' バイト。ブートセクタの BPB では ' +
+                formatSize(geometryBytes(bpb)) + ' バイト)' };
+        }
         if (bpb) {
             var bpbBytes = geometryBytes(bpb);
             var tail = size - bpbBytes;
@@ -304,7 +319,6 @@
                 }
                 return rawResult(bpb, warnings);
             }
-            if (tail < 0) bpbTruncated = true;
         }
 
         // 4. 表の大きさちょうど
@@ -319,10 +333,6 @@
         }
 
         // 6. 断る
-        if (bpbTruncated) {
-            return { kind: 'reject', reason: 'ディスクイメージが途中で切れています (' + formatSize(size) + ' バイト。ブートセクタの BPB では ' +
-                formatSize(geometryBytes(bpb)) + ' バイト)' };
-        }
         return { kind: 'reject', reason: 'この大きさ (' + formatSize(size) + ' バイト) のべたのディスクイメージは知りません。' +
             '読める大きさ: ' + knownSizesText() };
     }

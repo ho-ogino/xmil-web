@@ -784,21 +784,23 @@ int fdc_load_state(const BYTE *buf, int len) {
 	}
 #endif
 
-	// 選ばれているドライブの処理が変わったなら、途中の読み書きを打ち切る
-	if ((FDC.drv >= 0) && (FDC.drv < 4) && (fdc_state_mismatch & (1 << FDC.drv))) {
-#if T_TUNE
-		event_remove(&fdc_rw_event);
-#endif
-		FDC.off = 0x7fff;
-		FDC.crc_off = 6;
-	}
-
 	return 0;
 }
 
-// 全部の節を読んだあとに呼ぶ (DMA0 は FDC0 より後に読まれるため)
+// 全部の節を読んだあとに呼ぶ。FD2D (べたの形の違い) と DMA0 は FDC0 より後に読まれるため、
+// 選ばれているドライブの処理や形がステートと違うなら、ここで途中のコマンドを打ち切る
+// (ドライブを選び直した時と同じ、コマンド無しの状態にする)。
 void fdc_finish_state_load(void) {
 	if ((FDC.drv >= 0) && (FDC.drv < 4) && (fdc_state_mismatch & (1 << FDC.drv))) {
+#if T_TUNE
+		event_remove(&fdc_rw_event);
+		event_remove(&fdc_busy_event);
+#endif
+		FDC.cmnd = 0;
+		FDC.type = 0;
+		FDC.off = 0;
+		FDC.crc_off = 6;
+		FDC.busyclock = 0;
 		dma.DMA_REDY = 8;			// <- DMA ﾉ ﾚﾃﾞｨｼﾝｺﾞｳ ｦ ｸﾘｱ
 	}
 }

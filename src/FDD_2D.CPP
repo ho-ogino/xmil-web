@@ -288,7 +288,7 @@ BYTE fdd_stat_2d(void) {
 		if (FDDMTR_BUSY) {
 			ans |= 0x01;
 		}
-		if ((type == 2) && (FDC.r) && (FDC.off < (short)GEOM_SECSIZE(raw_geom[FDC.drv]))) {
+		if ((type == 2) && (FDC.r) && (FDC.off >= 0) && (FDC.off < (short)GEOM_SECSIZE(raw_geom[FDC.drv]))) {
 			ans |= 0x03;					// DATA REQUEST / BUSY
 		}
 		else if (cmnd == 0x0f) {
@@ -330,6 +330,11 @@ BYTE fdd_incoff_2d(void) {
 	BYTE cmnd;
 	short secsize = (short)GEOM_SECSIZE(raw_geom[FDC.drv]);
 
+	// セクタの外 (読み書きを打ち切った後など) では進めない
+	if ((FDC.off < 0) || (FDC.off >= secsize)) {
+		FDC.off = secsize;
+		return(1);
+	}
 	if (++FDC.off < secsize) {
 		return(0);
 	}
@@ -420,15 +425,18 @@ int fdd2d_load_state(const BYTE *buf, int len) {
 	}
 
 	for (drv = 0; drv < 4; drv++) {
-		if ((DISKNUM[drv] == DRV_FMT2D) &&
-			(fdc_saved_disknum[drv] == DRV_FMT2D) &&
-			geometry_equal(&l_geom[drv], &raw_geom[drv])) {
+		int both_raw = (DISKNUM[drv] == DRV_FMT2D) && (fdc_saved_disknum[drv] == DRV_FMT2D);
+		if (both_raw && geometry_equal(&l_geom[drv], &raw_geom[drv])) {
 			sec_now[drv] = l_now[drv];
 			sec_write[drv] = l_write[drv];
 		}
 		else {
 			sec_now[drv] = -1;
 			sec_write[drv] = 0;
+			// どちらもべただが形が違う: 処理が違うのと同じに扱う (途中の読み書きを打ち切る・注意を出す)
+			if (both_raw) {
+				fdc_state_mismatch |= (BYTE)(1 << drv);
+			}
 		}
 	}
 	hole = l_hole;

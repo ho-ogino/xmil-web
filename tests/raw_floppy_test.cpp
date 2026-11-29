@@ -362,11 +362,17 @@ static void test_fdc_state_keeps_mounted_backend(void) {
     CHECK(WRITEPT[1] == 0);
     CHECK(fdc_saved_disknum[1] == DRV_FMT88);
     CHECK(fdc_state_mismatch == 0x03);
-    // 選ばれていた FDD1 の読み書きは打ち切り
-    CHECK(FDC.off == 0x7fff);
+    // 選ばれていた FDD1 の読み書きは、全部の節を読んだあとに打ち切る (コマンド無しの状態)
     dma.DMA_REDY = 0;
     fdc_finish_state_load();
     CHECK(dma.DMA_REDY == 8);
+    CHECK(FDC.cmnd == 0 && FDC.type == 0);
+    // そのあとデータのポートを叩いても、セクタの外を読み書きしない (ASan が見る)
+    for (int i = 0; i < 70000; i++) {
+        (void)x1_fdc_r(0x0ffb);
+        x1_fdc_w(0x0ffb, 0x55);
+    }
+    CHECK((fdd_stat_2d() & 0x02) == 0);
 
     // ステートでも今でも同じなら印は立たない
     reset_drives();
@@ -377,6 +383,47 @@ static void test_fdc_state_keeps_mounted_backend(void) {
     CHECK(fdc_load_state(buf, n) == 0);
     CHECK(fdc_state_mismatch == 0);
     CHECK(fdc_saved_disknum[1] == DRV_FMT2D);
+}
+
+static void test_raw_offset_outside_sector_does_not_advance(void) {
+    reset_drives();
+    mount_raw(0, "/fdd0.2d", make_image(80, 2, 9, 512), 80, 2, 9, 2, 0);
+    select_sector(0, 0, 0, 1, 0x80, 0);
+    FDC.off = 0x7fff;
+    CHECK(fdd_incoff_2d() == 1);
+    CHECK(FDC.off == 512);
+    FDC.off = -5;
+    CHECK((fdd_stat_2d() & 0x02) == 0);
+    CHECK(fdd_incoff_2d() == 1);
+    CHECK(FDC.off == 512);
+}
+
+static void test_raw_geometry_change_cancels_restored_transfer(void) {
+    static BYTE fdc_buf[4096];
+    static BYTE fd2d_buf[16384];
+    reset_drives();
+    mount_raw(1, "/fdd1.2d", make_image(80, 2, 9, 512), 80, 2, 9, 2, 0);
+    // 書き込みの途中で保存
+    select_sector(1, 3, 0, 2, 0xa0, 0);
+    FDC.off = 100;
+    int n1 = fdc_save_state(fdc_buf, sizeof(fdc_buf));
+    int n2 = fdd2d_save_state(fd2d_buf, sizeof(fd2d_buf));
+
+    // 読む時は、同じべたの処理だが形が違う (2D 360KB)
+    reset_drives();
+    std::vector<BYTE> img = make_image(40, 2, 9, 512);
+    mount_raw(1, "/fdd1.2d", img, 40, 2, 9, 2, 0);
+    fdc_begin_state_load();
+    CHECK(fdc_load_state(fdc_buf, n1) == 0);
+    CHECK(fdc_state_mismatch == 0);
+    CHECK(fdd2d_load_state(fd2d_buf, n2) == 0);
+    CHECK(fdc_state_mismatch == 0x02);
+    fdc_finish_state_load();
+    CHECK(FDC.cmnd == 0 && FDC.type == 0);
+    // 続けてデータを書いても、ディスクは変わらない
+    for (int i = 0; i < 600; i++) x1_fdc_w(0x0ffb, 0x99);
+    fdd_flush_2d();
+    CHECK(g_files["/fdd1.2d"] == img);
 }
 
 static void test_fd88_state_restores_header_only_for_d88_drives(void) {
@@ -416,6 +463,8 @@ int main() {
     test_fd2d_state_new_layout();
     test_fd2d_state_old_layout();
     test_fdc_state_keeps_mounted_backend();
+    test_raw_offset_outside_sector_does_not_advance();
+    test_raw_geometry_change_cancels_restored_transfer();
     test_fd88_state_restores_header_only_for_d88_drives();
     if (g_failures) {
         std::printf("%d failure(s)\n", g_failures);
