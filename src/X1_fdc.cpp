@@ -338,6 +338,12 @@ X1_IOW x1_fdc_w(WORD port, BYTE value) {
 							break;
 					}
 					if (noid) {
+						// 前のコマンドの転送の予約も止める (DRQ も DMA も出さない)
+#if T_TUNE
+						event_remove(&fdc_rw_event);
+#else
+						fdcdummyread = 0;
+#endif
 						FDC.crc_off = 6;
 						dma.DMA_REDY = 8;
 						break;

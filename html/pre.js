@@ -671,7 +671,6 @@
         updateStatus('ライブラリに追加中: ' + file.name);
         try {
             var data = preloaded || await file.arrayBuffer();
-            var previousLibrary = getLibrary();
             var commitEntry = async function() {
                 // FDD: 同じ項目がドライブに入っていれば、先に取り出して書き戻す
                 // (古いディスクの書き戻しが、新しい中身・形を上書きしないように)
@@ -682,6 +681,8 @@
                 }
                 var current = getLibrary();
                 var idx = current.findIndex(function(e) { return e.key === key; });
+                // 戻すのは、この項目だけ (待っている間に他の項目が変わっていても消さない)
+                var previousEntry = (idx >= 0) ? cloneLibraryEntry(current[idx]) : null;
                 var existingFav = (idx >= 0) ? !!current[idx].favorite : false;
                 var newEntry = { key: key, name: file.name, type: type, ext: ext, size: file.size, addedAt: new Date().toISOString(), favorite: existingFav };
                 if (floppyFormat) newEntry.floppy = floppyFormat;
@@ -693,7 +694,14 @@
                     try {
                         if (window.XmilStorage) await window.XmilStorage.write(key, data);
                     } catch(e) {
-                        try { saveProjectLibraryStrict(previousLibrary); } catch(_) {}
+                        try {
+                            var rollback = getLibrary().filter(function(e) { return e.key !== key; });
+                            if (previousEntry) {
+                                var pos = Math.min(idx, rollback.length);
+                                rollback.splice(pos, 0, previousEntry);
+                            }
+                            saveProjectLibraryStrict(rollback);
+                        } catch(_) {}
                         throw e;
                     }
                 } else {

@@ -509,6 +509,58 @@ test('replacing a floppy keeps writes made while a write-back was already runnin
   });
 });
 
+test('a failed floppy replace restores only its own library entry', { skip: !hasBuiltApp }, async () => {
+  await page.goto(`${baseUrl}/xmillennium.html`);
+  await page.waitForFunction(() => window.Module?._js_insert_raw_disk && window.XmilCore
+    && !document.getElementById('main-content').classList.contains('hidden'), null, { timeout: 30_000 });
+  const result = await page.evaluate(async () => {
+    window.confirm = () => true;
+    const keyA = (await window.XmilLibrary.addToLibrary(new File([new Uint8Array(327680).fill(0x11)], 'A.2D'))).key;
+    const before = window.XmilCore.getLibrary().find((e) => e.key === keyA);
+    const keyB = (await window.XmilLibrary.addToLibrary(new File([new Uint8Array(327680).fill(0x22)], 'B.2D'))).key;
+    // B を入れる操作を、中身を読むところで止めておく (後の追加は、その後ろで待つ)
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    const originalRead = window.XmilStorage.read;
+    window.XmilStorage.read = async function(key) {
+      await gate;
+      return originalRead.call(this, key);
+    };
+    const originalWrite = window.XmilStorage.write;
+    window.XmilStorage.write = async function(key, data) {
+      if (key === keyA) throw new Error('write failed');
+      return originalWrite.call(this, key, data);
+    };
+    try {
+      const mounting = window.XmilCore.mountFromLibrary(keyB, 'drive1');
+      const addingC = window.XmilLibrary.addToLibrary(new File([new Uint8Array(327680).fill(0x33)], 'C.2D'));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      const replacingA = window.XmilLibrary.addToLibrary(new File([new Uint8Array(327680).fill(0x44)], 'A.2D'));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      release();
+      const [mounted, c, failed] = await Promise.all([mounting, addingC, replacingA]);
+      const library = window.XmilCore.getLibrary();
+      return {
+        mounted,
+        cAdded: !!c,
+        failed,
+        hasC: library.some((e) => e.key === c?.key),
+        aRestored: JSON.stringify(library.find((e) => e.key === keyA)) === JSON.stringify(before),
+        aOrder: library.findIndex((e) => e.key === keyA),
+        aBytes: new Uint8Array(await originalRead.call(window.XmilStorage, keyA))[0],
+      };
+    } finally {
+      window.XmilStorage.read = originalRead;
+      window.XmilStorage.write = originalWrite;
+      await window.XmilCore.ejectSlot('drive1');
+      localStorage.clear();
+    }
+  });
+  assert.deepEqual(result, {
+    mounted: true, cAdded: true, failed: null, hasC: true, aRestored: true, aOrder: 0, aBytes: 0x11,
+  });
+});
+
 test('remote same-name import preserves normal OPFS bytes in a separate external namespace', { skip: !hasBuiltApp }, async () => {
   await page.goto(`${baseUrl}/xmillennium.html`);
   const originalDisk = minimalD88(9);

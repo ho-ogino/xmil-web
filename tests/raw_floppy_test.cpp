@@ -515,6 +515,7 @@ static void test_d88_read_address_stays_in_track(void) {
     x1_fdc_w(0x0ffc, 0x80);
     FDC.c = 0; FDC.media = 0;
     g_events.clear();
+    g_events.insert(&fdc_rw_event);  // 前のコマンドの転送の予約が残っている
     dma.DMA_REDY = 0;
     x1_fdc_w(0x0ff8, 0xc0);
     CHECK(FDC.crc_off == 6);
@@ -547,9 +548,10 @@ static void test_raw_read_address_through_ports(void) {
         FDC.cmnd = 0;
     }
     x1_fdc_w(0x0ffc, 0x80);
-    // 2HD の密度では ID が無い: データを出さず、事象も予約しない
+    // 2HD の密度では ID が無い: データを出さず、事象も予約しない (残っていた予約も止める)
     FDC.media = 1;
     g_events.clear();
+    g_events.insert(&fdc_rw_event);
     dma.DMA_REDY = 0;
     x1_fdc_w(0x0ff8, 0xc0);
     CHECK(fdd_stat_2d() & 0x10);
@@ -560,8 +562,70 @@ static void test_raw_read_address_through_ports(void) {
     // トラックの外も同じ
     FDC.media = 0;
     FDC.c = 80;
+    g_events.insert(&fdc_rw_event);
     x1_fdc_w(0x0ff8, 0xc0);
     CHECK(FDC.crc_off == 6 && !event_enabled(&fdc_rw_event));
+}
+
+// 1 トラックに 2 セクタ (R=1, R=2) の D88
+static std::vector<BYTE> make_d88_two_sectors(void) {
+    std::vector<BYTE> img(0x2b0 + 2 * (16 + 256), 0);
+    DWORD size = (DWORD)img.size();
+    memcpy(&img[0x1c], &size, 4);
+    DWORD trk0 = 0x2b0;
+    memcpy(&img[0x20], &trk0, 4);
+    for (int s = 0; s < 2; s++) {
+        BYTE* sec = &img[0x2b0 + s * (16 + 256)];
+        sec[0] = 0; sec[1] = 0; sec[2] = (BYTE)(s + 1); sec[3] = 1;
+        sec[4] = 2; sec[5] = 0;
+        sec[14] = 0x00; sec[15] = 0x01;  // 256
+    }
+    return img;
+}
+
+static void test_d88_read_address_wraps_around_track(void) {
+    reset_drives();
+    g_files["/fdd0.d88"] = make_d88_two_sectors();
+    CHECK(x1_set_fd(0, 0, (LPSTR)"/fdd0.d88") == 0);
+    FDC.drv = 0; FDC.c = 0; FDC.h = 0; FDC.r = 1; FDC.media = 0;
+    // トラックを何周しても、ID が順に返る
+    for (int i = 0; i < 7; i++) {
+        CHECK(fdd_crc_d88() == 0);
+        CHECK(FDC.crc_dat[2] == (BYTE)((i % 2) + 1));
+    }
+
+    // コントローラーから続けて読んでも、毎回データが出る
+    x1_fdc_w(0x0ffc, 0x80);
+    FDC.c = 0; FDC.media = 0;
+    for (int round = 0; round < 5; round++) {
+        g_events.clear();
+        x1_fdc_w(0x0ff8, 0xc0);
+        CHECK(FDC.crc_off == 0);
+        CHECK(event_enabled(&fdc_rw_event));
+        FDC.cmnd = 0;
+    }
+    x1_fdc_w(0x0ffc, 0x00);
+}
+
+static void test_d88_eject_after_failed_flush_drops_write(void) {
+    reset_drives();
+    g_files["/fdd0.d88"] = make_d88(0x00, 0x00);
+    g_files["/fdd1.d88"] = make_d88(0x00, 0x00);
+    CHECK(x1_set_fd(0, 0, (LPSTR)"/fdd0.d88") == 0);
+    CHECK(x1_set_fd(1, 0, (LPSTR)"/fdd1.d88") == 0);
+    // FDD0 のトラックの写しに書き込む
+    FDC.drv = 0; FDC.c = 0; FDC.h = 0; FDC.r = 1; FDC.cmnd = 0xa0; FDC.type = 2; FDC.media = 0; FDC.off = 0;
+    CHECK((fdd_stat_d88() & 0x10) == 0);
+    FDC.data = 0x55;
+    fdd_write_d88();
+    // ファイルが無くなって書き戻せないまま取り出す
+    g_files.erase("/fdd0.d88");
+    x1_eject_fd(0);
+    // 書き戻せなかった写しは捨てられ、次の書き戻しが別のドライブの名前を探しに行かない
+    CHECK(fdd_flush_d88() == 0);
+    FDC.drv = 1; FDC.cmnd = 0x80;
+    CHECK((fdd_stat_d88() & 0x10) == 0);
+    CHECK(fdd_flush_d88() == 0);
 }
 
 int main() {
@@ -580,6 +644,8 @@ int main() {
     test_d88_sector_outside_track_is_not_found();
     test_d88_read_address_stays_in_track();
     test_raw_read_address_through_ports();
+    test_d88_read_address_wraps_around_track();
+    test_d88_eject_after_failed_flush_drops_write();
     if (g_failures) {
         std::printf("%d failure(s)\n", g_failures);
         return 1;

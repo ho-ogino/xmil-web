@@ -106,6 +106,11 @@ int curdataflush(void) {
 	if (!curwrite) {
 		return(0);
 	}
+	if ((curdrv < 0) || (curdrv > 3)) {
+		// どのドライブの写しか分からない書き込みは捨てる
+		curwrite = 0;
+		return(-1);
+	}
 	if ((!curfp) || (!cursize)) {
 		return(-1);
 	}
@@ -228,9 +233,11 @@ void drvflush(short drv) {
 
 	if (curdrv == drv) {
 		curdataflush();
+		// 書き戻せなかったときも、ドライブを手放すなら写しの書き込みも一緒に捨てる
 		curdrv = -1;
 		curtrk = -1;
 		cursct = -1;
+		curwrite = 0;
 	}
 }
 
@@ -300,6 +307,11 @@ short fdd_crc_d88(void) {
 	p = D88_BUF;
 	if (cursize < sizeof(D88_SECTOR)) {
 		goto crcerror_d88;
+	}
+	// トラックを 1 周したら、最初の ID に戻る
+	if ((((D88_SECTOR *)p)->sectors == 0) ||
+		(crcnum >= ((D88_SECTOR *)p)->sectors)) {
+		crcnum = 0;
 	}
 	for (sec=0; sec<crcnum;) {
 		if (++sec >= ((D88_SECTOR *)p)->sectors) {
@@ -542,6 +554,7 @@ void endoftrack(void) {
 
 	curdataflush();						// write cache flush &
 	curdrv = -1;						// use D88_BUF[] for temp
+	curwrite = 0;
 
 	head = &d88head[FDC.drv];
 	trk = (FDC.c << 1) + (WORD)FDC.h;
