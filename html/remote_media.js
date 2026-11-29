@@ -73,7 +73,8 @@
         if (/^EMM\d\.MEM$/i.test(clean)) return 'emm';
         var dot = clean.lastIndexOf('.');
         var ext = dot >= 0 ? clean.slice(dot + 1).toLowerCase() : '';
-        if (ext === 'd88' || ext === '2d' || ext === '88d') return 'fdd';
+        // FDD: D88 と、べた (2D/2DD/2HD)。形は中身で決める (disk_container.js の classifyFloppyImage)
+        if (['d88', '88d', '2d', 'dsk', '2dd', '2hd', 'hdm', 'img'].indexOf(ext) >= 0) return 'fdd';
         if (ext === 'hdd' || ext === 'hd') return 'hdd';
         if (ext === 'cas' || ext === 'cmt' || ext === 'tap' || ext === 'bas' || ext === 'bin') return 'cmt';
         return null;

@@ -35,7 +35,15 @@ typedef struct {
 #define	DRV_FMT2D	255
 
 
+#define	FDC_SAVED_UNKNOWN	0xEE
+
 extern	FDC_REGS	FDC;
+extern	BYTE		DISKNUM[4];
+extern	BYTE		WRITEPT[4];
+extern	BYTE		fdc_saved_disknum[4];
+extern	BYTE		fdc_state_mismatch;
+void fdc_begin_state_load(void);
+void fdc_finish_state_load(void);
 extern	BYTE		fdcdummyread;
 extern	char		FDC_NAME[4][X1_MAX_PATH];
 extern	char 		FDC_PATH[X1_MAX_PATH];

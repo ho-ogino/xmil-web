@@ -26,6 +26,10 @@
 		char		FDC_PATH[X1_MAX_PATH];
 		BYTE		WRITEPT[4] = {0, 0, 0, 0};
 		BYTE		DISKNUM[4] = {0, 0, 0, 0};
+		// ステートに記録されていた DISKNUM (FDC0 を読んだ時に入る。読めなければ FDC_SAVED_UNKNOWN)
+		BYTE		fdc_saved_disknum[4] = {FDC_SAVED_UNKNOWN, FDC_SAVED_UNKNOWN, FDC_SAVED_UNKNOWN, FDC_SAVED_UNKNOWN};
+		// ステートと今入っているディスクで処理 (D88/べた/空) が違ったドライブ (bit0-3)
+		BYTE		fdc_state_mismatch = 0;
 		BYTE		driveset = 0;
 #if !T_TUNE
 		BYTE		fdcdummyread = 0;
@@ -695,17 +699,45 @@ int fdc_save_state(BYTE *buf, int maxlen) {
 	return pos;
 }
 
+void fdc_begin_state_load(void) {
+	int drv;
+	for (drv = 0; drv < 4; drv++) {
+		fdc_saved_disknum[drv] = FDC_SAVED_UNKNOWN;
+	}
+	fdc_state_mismatch = 0;
+}
+
 int fdc_load_state(const BYTE *buf, int len) {
 	int pos = 0;
+	int drv;
+	BYTE cur_writept[4];
+	BYTE cur_disknum[4];
+	BYTE saved_writept[4];
+	BYTE saved_disknum[4];
+
+	// どの処理で読むか (DISKNUM) とライトプロテクト (WRITEPT) は、
+	// ステートの値でなく、今入っているディスクの値を残す。
+	memcpy(cur_writept, WRITEPT, 4);
+	memcpy(cur_disknum, DISKNUM, 4);
 
 	/* FDC_REGS struct */
 	SS_READ(buf, pos, &FDC, sizeof(FDC));
 	/* WRITEPT[4], DISKNUM[4] */
-	SS_READ(buf, pos, WRITEPT, 4);
-	SS_READ(buf, pos, DISKNUM, 4);
+	SS_READ(buf, pos, saved_writept, 4);
+	SS_READ(buf, pos, saved_disknum, 4);
 	/* driveset, readdiag */
 	SS_READ_U8(buf, pos, driveset);
 	SS_READ_U16(buf, pos, readdiag);
+
+	memcpy(WRITEPT, cur_writept, 4);
+	memcpy(DISKNUM, cur_disknum, 4);
+	memcpy(fdc_saved_disknum, saved_disknum, 4);
+	fdc_state_mismatch = 0;
+	for (drv = 0; drv < 4; drv++) {
+		if (saved_disknum[drv] != cur_disknum[drv]) {
+			fdc_state_mismatch |= (BYTE)(1 << drv);
+		}
+	}
 
 #if T_TUNE
 	/* fdc_busy_event — read first, then apply */
@@ -752,6 +784,22 @@ int fdc_load_state(const BYTE *buf, int len) {
 	}
 #endif
 
+	// 選ばれているドライブの処理が変わったなら、途中の読み書きを打ち切る
+	if ((FDC.drv >= 0) && (FDC.drv < 4) && (fdc_state_mismatch & (1 << FDC.drv))) {
+#if T_TUNE
+		event_remove(&fdc_rw_event);
+#endif
+		FDC.off = 0x7fff;
+		FDC.crc_off = 6;
+	}
+
 	return 0;
+}
+
+// 全部の節を読んだあとに呼ぶ (DMA0 は FDC0 より後に読まれるため)
+void fdc_finish_state_load(void) {
+	if ((FDC.drv >= 0) && (FDC.drv < 4) && (fdc_state_mismatch & (1 << FDC.drv))) {
+		dma.DMA_REDY = 8;			// <- DMA ﾉ ﾚﾃﾞｨｼﾝｺﾞｳ ｦ ｸﾘｱ
+	}
 }
 

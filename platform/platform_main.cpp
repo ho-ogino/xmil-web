@@ -23,6 +23,7 @@
 #include "X1_PCG.H"   // pcg (電源ON時のPCGクリア用)
 #include "X1_CRTC.H"  // crtc_cold_reset() (電源ON時のパレットリセット用)
 #include "X1_VRAM.H"
+#include "X1_FDC.H"
 #include "state_save.h"
 #include "X1_EMM.H"
 #include "X1_SASI.H"
@@ -267,10 +268,41 @@ void js_xmil_reset() {
     reset_x1(xmilcfg.ROM_TYPE, xmilcfg.SOUND_SW, xmilcfg.DIP_SW);
 }
 
+// 0 = 入った、1 = 入らなかった (ドライブは空)
 EMSCRIPTEN_KEEPALIVE
-void js_insert_disk(const char* path, int drive) {
+int js_insert_disk(const char* path, int drive) {
     if (drive < 0 || drive > 3) drive = 0;
-    x1_set_fd((short)drive, 0, (LPSTR)path);
+    if (!path || !path[0]) {
+        x1_eject_fd((short)drive);
+        return 1;
+    }
+    if (x1_set_fd((short)drive, 0, (LPSTR)path) != 0) {
+        x1_eject_fd((short)drive);
+        return 1;
+    }
+    return 0;
+}
+
+// べたのディスクを入れる。path は .2d で終わること (x1_set_fd() が拡張子でべたの処理を選ぶ)。
+// 形: cyl×heads×spt、セクタは 128<<n バイト、hd=1 なら 2HD 系。0 = 入った、1 = 入らなかった (ドライブは空)
+EMSCRIPTEN_KEEPALIVE
+int js_insert_raw_disk(const char* path, int drive, int cyl, int heads, int spt, int n, int hd) {
+    if (drive < 0 || drive > 3) return 1;
+    if (js_insert_disk(path, drive) != 0) return 1;
+    if (DISKNUM[drive] != DRV_FMT2D ||
+        cyl < 0 || cyl > 255 || heads < 0 || heads > 255 || spt < 0 || spt > 255 ||
+        n < 0 || n > 255 || hd < 0 || hd > 255 ||
+        fdd_set_2d_geometry((short)drive, (BYTE)cyl, (BYTE)heads, (BYTE)spt, (BYTE)n, (BYTE)hd) != 0) {
+        x1_eject_fd((short)drive);
+        return 1;
+    }
+    return 0;
+}
+
+// 直前のステートロードで、ディスクの処理 (D88/べた/空) がステートと違ったドライブ (bit0-3)
+EMSCRIPTEN_KEEPALIVE
+int js_get_fdd_state_mismatch() {
+    return fdc_state_mismatch;
 }
 
 EMSCRIPTEN_KEEPALIVE

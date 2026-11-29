@@ -228,7 +228,8 @@
         return null;
     }
 
-    // VFS パス生成 (元拡張子保持: x1_set_fd() が拡張子で分岐するため)
+    // VFS パス生成 (HDD・CMT・EMM 用。元拡張子保持)
+    // FDD は XmilDiskContainer.insertFloppyImage() が中身からパス (/fdd0.d88 か /fdd0.2d) を決める
     function slotToVfsPath(slotName, ext) {
         if (slotName.startsWith('emm')) {
             return '/EMM' + emmSlotNum(slotName) + '.MEM';
@@ -268,11 +269,17 @@
     }
 
     // ----------------------------------------------------------------
-    // ファイルタイプ判定 (X1_fdc.cpp の x1_set_fd() 実サポートに合わせた拡張子のみ)
+    // ファイルタイプ判定 (拡張子)
+    // FDD の形 (D88 / べた) は拡張子でなく中身で決める (XmilDiskContainer.classifyFloppyImage)
     // ----------------------------------------------------------------
+    var FDD_EXTENSIONS_FALLBACK = ['d88', '88d', '2d', 'dsk', '2dd', '2hd', 'hdm', 'img'];
+    function fddExtensions() {
+        return (window.XmilDiskContainer && window.XmilDiskContainer.FDD_EXTENSIONS) || FDD_EXTENSIONS_FALLBACK;
+    }
+
     function detectFileType(filename) {
         var ext = filename.split('.').pop().toLowerCase();
-        if (['d88', '2d', '88d'].includes(ext)) return 'fdd';
+        if (fddExtensions().includes(ext)) return 'fdd';
         if (['hdd', 'hd'].includes(ext)) return 'hdd';
         if (['cas', 'cmt', 'tap', 'bas', 'bin'].includes(ext)) return 'cmt';
         if (ext === 'mem' && /^EMM\d\.MEM$/i.test(filename)) return 'emm';
@@ -545,12 +552,33 @@
     // コアライブラリ操作
     // ----------------------------------------------------------------
 
+    // FDD のイメージをライブラリに入れてよいか (中身と大きさ)。{ ok, reason, warnings }
+    function checkFloppyImageForLibrary(data) {
+        if (!window.XmilDiskContainer || !window.XmilDiskContainer.classifyFloppyImage) {
+            return { ok: true, warnings: [] };
+        }
+        var cls = window.XmilDiskContainer.classifyFloppyImage(data);
+        if (cls.kind === 'reject') return { ok: false, reason: cls.reason, warnings: [] };
+        return { ok: true, warnings: cls.warnings || [] };
+    }
+
+    // FDD をドライブに入れる (前のディスクは取り出し済みであること)。
+    // 成功: { vfsPath, fddType }。失敗: ドライブは空のまま Error を投げる。
+    function insertFloppyToDrive(driveIndex, bytes, displayName) {
+        if (!window.XmilDiskContainer || !window.XmilDiskContainer.insertFloppyImage) {
+            throw new Error('ディスクの読み込み部品が読み込まれていません');
+        }
+        return window.XmilDiskContainer.insertFloppyImage(module, driveIndex, bytes, displayName);
+    }
+
     // ファイルをライブラリに追加 (OPFS + localStorage メタ)
     async function addToLibrary(file) {
         if (projectDiskTransaction) throw new Error('X1Penプロジェクトディスクの更新中はメディアを変更できません');
         var type = detectFileType(file.name);
         if (!type) {
-            alert('不明なファイル形式です: ' + file.name + '\n対応: D88/2D/88D (FDD), HDD/HD (HDD), CAS/CMT/TAP/BAS/BIN (CMT)');
+            alert('不明なファイル形式です: ' + file.name + '\n対応: ' +
+                fddExtensions().map(function(e) { return e.toUpperCase(); }).join('/') +
+                ' (FDD), HDD/HD (HDD), CAS/CMT/TAP/BAS/BIN (CMT)');
             return null;
         }
         var ext = file.name.split('.').pop();  // 大文字/小文字保持
@@ -571,6 +599,20 @@
             return null;
         }
 
+        // FDD は中身と大きさを確かめる (知らない形・別形式は断る、少しおかしい物は警告)
+        var preloaded = null;
+        if (type === 'fdd') {
+            preloaded = await file.arrayBuffer();
+            var fddCheck = checkFloppyImageForLibrary(preloaded);
+            if (!fddCheck.ok) {
+                alert('このディスクイメージは読めません: ' + file.name + '\n' + fddCheck.reason);
+                return null;
+            }
+            if (fddCheck.warnings.length > 0) {
+                alert('注意: ' + file.name + '\n' + fddCheck.warnings.join('\n'));
+            }
+        }
+
         // 同名ファイルの上書き確認
         var lib = getLibrary();
         var existingIdx = lib.findIndex(function(e) { return e.key === key; });
@@ -582,7 +624,7 @@
 
         updateStatus('ライブラリに追加中: ' + file.name);
         try {
-            var data = await file.arrayBuffer();
+            var data = preloaded || await file.arrayBuffer();
             if (window.XmilStorage) await window.XmilStorage.write(key, data);
 
             var existingFav = (existingIdx >= 0) ? !!lib[existingIdx].favorite : false;
@@ -688,6 +730,14 @@
         var key = 'remote_' + source.sourceId;
         var ext = file.name.split('.').pop();
         var data = await file.arrayBuffer();
+        if (type === 'fdd') {
+            var fddCheck = checkFloppyImageForLibrary(data);
+            if (!fddCheck.ok) throw new Error('このディスクイメージは読めません: ' + fddCheck.reason);
+            if (fddCheck.warnings.length > 0) {
+                console.warn('外部メディアの注意:', file.name, fddCheck.warnings);
+                updateStatus('注意: ' + file.name + ' — ' + fddCheck.warnings.join(' / '));
+            }
+        }
         var baselineDigest = await sha256Hex(data);
         if (window.XmilStorage) await window.XmilStorage.ensureCapacity(file.size);
 
@@ -770,24 +820,35 @@
         var data = await window.XmilStorage.read(key);
         if (!data) { alert('ストレージからファイルを読み込めませんでした: ' + entry.name); return; }
 
-        // ext フォールバック (古いデータで ext が欠落している場合)
-        var ext = entry.ext != null ? entry.ext : (entry.name.split('.').pop() || 'd88');
-        var vfsPath = slotToVfsPath(slotName, ext);
-        writeFileToVFS(vfsPath, new Uint8Array(data));
+        var vfsPath;
+        if (slotName === 'drive0' || slotName === 'drive1') {
+            // FDD: 形 (D88 / べた) は中身で決め、VFS のパス (/fdd0.d88 か /fdd0.2d) も決める。
+            // 前のディスクは上の ejectSlot() で、C の取り出し → 保存領域への書き戻し → 片付けまで済んでいる
+            var driveIndex = slotName === 'drive0' ? 0 : 1;
+            if (!module) { updateStatus('エミュレーターの準備ができていません: ' + entry.name); return; }
+            try {
+                var inserted = insertFloppyToDrive(driveIndex, new Uint8Array(data), entry.name);
+                vfsPath = inserted.vfsPath;
+                fddDiskType[driveIndex] = inserted.fddType;
+            } catch(e) {
+                console.error('FDD mount failed:', slotName, e);
+                fddDiskType[driveIndex] = null;
+                updateStatus('マウント失敗: ' + (e && e.message ? e.message : entry.name));
+                updateSlotUI(slotName, null);
+                return;
+            }
+        } else {
+            // ext フォールバック (古いデータで ext が欠落している場合)
+            var ext = entry.ext != null ? entry.ext : (entry.name.split('.').pop() || 'd88');
+            vfsPath = slotToVfsPath(slotName, ext);
+            writeFileToVFS(vfsPath, new Uint8Array(data));
+        }
 
-        // エミュレータに通知
-        // js_insert_disk(const char* path, int drive) — platform_main.cpp
+        // エミュレータに通知 (FDD は上で入れた)
         if (module) {
             try {
-                if (slotName === 'drive0') {
-                    module.ccall('js_insert_disk', null, ['string', 'number'], [vfsPath, 0]);
-                    // D88 ディスクタイプ判定
-                    var arr = new Uint8Array(data);
-                    fddDiskType[0] = (arr.length > 0x1C && arr[0x1B] === 0x20) ? '2hd' : '2d';
-                } else if (slotName === 'drive1') {
-                    module.ccall('js_insert_disk', null, ['string', 'number'], [vfsPath, 1]);
-                    var arr2 = new Uint8Array(data);
-                    fddDiskType[1] = (arr2.length > 0x1C && arr2[0x1B] === 0x20) ? '2hd' : '2d';
+                if (slotName === 'drive0' || slotName === 'drive1') {
+                    // 済み
                 } else if (slotName === 'hdd0') {
                     module.ccall('js_set_sasi_path', null, ['string', 'number'], [vfsPath, 0]);
                 } else if (slotName === 'hdd1') {
@@ -1038,12 +1099,17 @@
     }
 
     async function mountProjectDiskBytes(key, entry, bytes) {
-        var ext = entry.ext != null ? entry.ext : (entry.name.split('.').pop() || 'd88');
-        var vfsPath = slotToVfsPath('drive0', ext);
-        writeFileToVFS(vfsPath, new Uint8Array(bytes));
-        if (module) module.ccall('js_insert_disk', null, ['string', 'number'], [vfsPath, 0]);
-        var arr = new Uint8Array(bytes);
-        fddDiskType[0] = (arr.length > 0x1C && arr[0x1B] === 0x20) ? '2hd' : '2d';
+        // 前のディスクは beginProjectDiskTransaction() で書き戻し・取り出し済み
+        if (!module) throw projectDiskFailure('PROJECT_DISK_MOUNT_FAILED', 'エミュレーターの準備ができていません');
+        var inserted;
+        try {
+            inserted = insertFloppyToDrive(0, new Uint8Array(bytes), entry.name);
+        } catch(e) {
+            fddDiskType[0] = null;
+            throw projectDiskFailure('PROJECT_DISK_MOUNT_FAILED', e && e.message ? e.message : 'FDD0にディスクを入れられませんでした');
+        }
+        var vfsPath = inserted.vfsPath;
+        fddDiskType[0] = inserted.fddType;
         slotState.drive0 = key;
         slotVfsPath.drive0 = vfsPath;
         slotDirty.drive0 = false;
@@ -1767,6 +1833,15 @@
             if (warnPtr) {
                 var sectionWarn = UTF8ToString(warnPtr);
                 if (sectionWarn) warnings.push(sectionWarn + ' の読み込み失敗');
+            }
+            // 入っているディスクの形 (D88 / べた / 空) がステートと違ったドライブ
+            if (module._js_get_fdd_state_mismatch) {
+                var fddMismatch = module._js_get_fdd_state_mismatch();
+                for (var fdi = 0; fdi < 2; fdi++) {
+                    if (fddMismatch & (1 << fdi)) {
+                        warnings.push('FDD' + fdi + ' のディスクの形がステートと違います (読み書きの途中の状態は捨てました)');
+                    }
+                }
             }
             if (warnings.length > 0) {
                 updateStatus('ステートロード完了 (注意: ' + warnings.join('; ') + ')');
@@ -4188,13 +4263,16 @@
             try {
                 // Unlike writeFileToVFS, a failed write must stop the caller before it boots the drive
                 module.FS.writeFile(vfsPath, image);
-                module.ccall('js_insert_disk', null, ['string', 'number'], [vfsPath, driveIndex]);
+                if (module.ccall('js_insert_disk', 'number', ['string', 'number'], [vfsPath, driveIndex]) !== 0) {
+                    throw new Error('Temporary disk image could not be inserted');
+                }
                 if (!buffersEqual(module.FS.readFile(vfsPath), image)) {
                     throw new Error('Temporary disk image was not written intact');
                 }
             } catch (e) {
                 // Leave the drive empty rather than holding a partial image
                 module._js_eject_disk(driveIndex);
+                fddDiskType[driveIndex] = null;
                 slotState[slotName] = null;
                 slotVfsPath[slotName] = null;
                 slotEphemeral[slotName] = false;
@@ -4202,6 +4280,8 @@
                 slotDirtyPages[slotName] = null;
                 throw e;
             }
+            fddDiskType[driveIndex] = (window.XmilDiskContainer && window.XmilDiskContainer.floppyLampType)
+                ? window.XmilDiskContainer.floppyLampType(image) : '2d';
             slotState[slotName] = '__x1pen_temp__';
             slotVfsPath[slotName] = vfsPath;
             slotEphemeral[slotName] = true;

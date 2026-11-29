@@ -722,9 +722,16 @@ int fddd88_save_state(BYTE *buf, int maxlen) {
 
 int fddd88_load_state(const BYTE *buf, int len) {
 	int pos = 0;
+	int drv;
+	D88_HEADER saved_head[4];
 
-	/* d88head[4] */
-	SS_READ(buf, pos, d88head, sizeof(d88head));
+	/* d88head[4]: ステートでも今でも D88 のドライブだけ戻す (ほかは入れた時に読んだヘッダーのまま) */
+	SS_READ(buf, pos, saved_head, sizeof(saved_head));
+	for (drv = 0; drv < 4; drv++) {
+		if ((DISKNUM[drv] == DRV_FMT88) && (fdc_saved_disknum[drv] == DRV_FMT88)) {
+			d88head[drv] = saved_head[drv];
+		}
+	}
 	/* cursec */
 	SS_READ(buf, pos, &cursec, sizeof(cursec));
 	/* scalar statics */
@@ -756,6 +763,18 @@ int fddd88_load_state(const BYTE *buf, int len) {
 			curdata = D88_BUF + offset;
 		else
 			curdata = &D88_BUF[16];  /* safe fallback (same as seekerror) */
+	}
+
+	/* トラックの写しが、今 D88 でない (またはステートで D88 でなかった) ドライブを指していれば捨てる */
+	if ((curdrv >= 0) && (curdrv < 4) &&
+		((DISKNUM[curdrv] != DRV_FMT88) || (fdc_saved_disknum[curdrv] != DRV_FMT88))) {
+		curdrv = -1;
+		curtrk = -1;
+		cursct = -1;
+		curfp = 0;
+		cursize = 0;
+		curwrite = 0;
+		curdata = &D88_BUF[16];
 	}
 
 	return 0;

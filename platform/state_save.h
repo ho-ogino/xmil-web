@@ -11,13 +11,16 @@
  *   [Section]*N  tag(4B) + len(4B) + data(lenB)
  *   [End]        "END!" + 0(4B)
  *
+ * v4: FD2D section layout changed (raw floppy geometry, 1KB sector cache).
+ *     FDC0 no longer restores DISKNUM/WRITEPT; the mounted disk wins.
+ *
  * v3+ (zlib compressed):
  *   [uncompressed_size 4B LE]
  *   [zlib compressed body containing sections + END marker]
  */
 
 #define STATE_MAGIC     "XMST"
-#define STATE_VERSION   3
+#define STATE_VERSION   4
 
 /* flags bit assignments */
 /* bit0-1: ROM_TYPE (0-3)  — existing, do not change */

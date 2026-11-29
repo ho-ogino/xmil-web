@@ -7,6 +7,19 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 
 const projectRoot = fileURLToPath(new URL('..', import.meta.url));
+
+// The smallest readable D88 (one 256-byte sector). The library refuses images it cannot read,
+// so tests that only need distinct bytes put a marker into the disk name.
+function minimalD88(marker = 0) {
+  const bytes = new Uint8Array(0x2b0 + 16 + 256);
+  bytes[0] = marker;
+  const view = new DataView(bytes.buffer);
+  view.setUint32(0x1c, bytes.length, true);
+  view.setUint32(0x20, 0x2b0, true);
+  bytes.set([0, 0, 1, 1, 1, 0], 0x2b0);
+  view.setUint16(0x2b0 + 14, 256, true);
+  return Array.from(bytes);
+}
 const distDir = join(projectRoot, 'dist');
 const htmlDir = join(projectRoot, 'html');
 const hasBuiltApp = existsSync(join(distDir, 'xmillennium.html'))
@@ -190,7 +203,7 @@ test('URL MODEL is temporary across first boot, settings saves, reset, and norma
     status: 200,
     contentType: 'application/octet-stream',
     headers: { 'X-Disk-Filename': encodeURIComponent('MODELTEST.D88') },
-    body: Buffer.from([1, 2, 3, 4]),
+    body: Buffer.from(minimalD88(1)),
   }));
   await page.goto(launchUrl);
   await page.waitForFunction(() => window.Module?._js_get_rom_type?.() === 3, null, { timeout: 30_000 });
@@ -271,9 +284,9 @@ test('media URL starts clean, preserves mount state and fragment, and recreates 
   assert.equal(first.noticeAriaLabel, `External Session。${noticeDetail}`);
   assert.ok(first.noticeWidth < first.mainContentWidth / 2);
 
-  const manual = await page.evaluate(async (mountState) => {
+  const manual = await page.evaluate(async ({ mountState, disk }) => {
     const entry = await window.XmilLibrary.addToLibrary(new File([
-      new Uint8Array(0x2b0),
+      new Uint8Array(disk),
     ], 'MANUAL.D88', { type: 'application/octet-stream' }));
     await window.XmilCore.mountFromLibrary(entry.key, 'drive0');
     const mounted = window.XmilCore.getSlotState().drive0;
@@ -285,7 +298,7 @@ test('media URL starts clean, preserves mount state and fragment, and recreates 
       unchangedAfterMount,
       unchangedAfterEject: localStorage.getItem('xmil_mount_state') === mountState,
     };
-  }, savedMountState);
+  }, { mountState: savedMountState, disk: minimalD88() });
   assert.equal(manual.mounted, manual.key);
   assert.equal(manual.unchangedAfterMount, true);
   assert.equal(manual.unchangedAfterEject, true);
@@ -352,7 +365,7 @@ test('Relay-derived HTML-like filenames remain text in the real library DOM', { 
       'Cache-Control': 'private, no-store',
       'X-Disk-Filename': encodeURIComponent('<img src=x onerror=alert(1)>.D88'),
     },
-    body: Buffer.from([0, 1, 2, 3]),
+    body: Buffer.from(minimalD88()),
   }));
 
   await page.goto(launchUrl);
@@ -368,14 +381,15 @@ test('Relay-derived HTML-like filenames remain text in the real library DOM', { 
 
 test('remote same-name import preserves normal OPFS bytes in a separate external namespace', { skip: !hasBuiltApp }, async () => {
   await page.goto(`${baseUrl}/xmillennium.html`);
-  const original = await page.evaluate(async () => {
+  const originalDisk = minimalD88(9);
+  const original = await page.evaluate(async (disk) => {
     const entry = await window.XmilLibrary.addToLibrary(
-      new File([new Uint8Array([9, 8, 7, 6])], 'GAME.D88', { type: 'application/octet-stream' }),
+      new File([new Uint8Array(disk)], 'GAME.D88', { type: 'application/octet-stream' }),
     );
     return { key: entry.key, launchUrl: window.XmilRemoteMedia.buildLaunchUrl(location.href, [
       { url: 'https://drive.google.com/file/d/AbCdEf1234567890/view', slot: null },
     ]) };
-  });
+  }, originalDisk);
 
   const unexpectedDialog = (dialog) => {
     throw new Error(`remote import unexpectedly opened a confirmation dialog: ${dialog.message()}`);
@@ -385,7 +399,7 @@ test('remote same-name import preserves normal OPFS bytes in a separate external
     status: 200,
     contentType: 'application/octet-stream',
     headers: { 'X-Disk-Filename': encodeURIComponent('GAME.D88') },
-    body: Buffer.from([1, 2, 3, 4]),
+    body: Buffer.from(minimalD88(1)),
   }));
   await page.goto(original.launchUrl);
   await page.waitForFunction(() => {
@@ -401,7 +415,7 @@ test('remote same-name import preserves normal OPFS bytes in a separate external
       sourceId: entry.externalSource?.sourceId || null,
     })),
   }), original.key);
-  assert.deepEqual(evidence.originalBytes, [9, 8, 7, 6]);
+  assert.deepEqual(evidence.originalBytes, originalDisk);
   assert.equal(evidence.entries.filter((entry) => entry.name === 'GAME.D88').length, 2);
   assert.ok(evidence.entries.some((entry) => entry.key === original.key && entry.originKind === null));
   assert.ok(evidence.entries.some((entry) => entry.key.startsWith('remote_') && entry.originKind === 'external'));
