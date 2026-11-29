@@ -228,7 +228,8 @@
         return null;
     }
 
-    // VFS パス生成 (元拡張子保持: x1_set_fd() が拡張子で分岐するため)
+    // VFS パス生成 (HDD・CMT・EMM 用。元拡張子保持)
+    // FDD は XmilDiskContainer.insertFloppyImage() が中身からパス (/fdd0.d88 か /fdd0.2d) を決める
     function slotToVfsPath(slotName, ext) {
         if (slotName.startsWith('emm')) {
             return '/EMM' + emmSlotNum(slotName) + '.MEM';
@@ -268,11 +269,17 @@
     }
 
     // ----------------------------------------------------------------
-    // ファイルタイプ判定 (X1_fdc.cpp の x1_set_fd() 実サポートに合わせた拡張子のみ)
+    // ファイルタイプ判定 (拡張子)
+    // FDD の形 (D88 / べた) は拡張子でなく中身で決める (XmilDiskContainer.classifyFloppyImage)
     // ----------------------------------------------------------------
+    var FDD_EXTENSIONS_FALLBACK = ['d88', '88d', '2d', 'dsk', '2dd', '2hd', 'hdm', 'img'];
+    function fddExtensions() {
+        return (window.XmilDiskContainer && window.XmilDiskContainer.FDD_EXTENSIONS) || FDD_EXTENSIONS_FALLBACK;
+    }
+
     function detectFileType(filename) {
         var ext = filename.split('.').pop().toLowerCase();
-        if (['d88', '2d', '88d'].includes(ext)) return 'fdd';
+        if (fddExtensions().includes(ext)) return 'fdd';
         if (['hdd', 'hd'].includes(ext)) return 'hdd';
         if (['cas', 'cmt', 'tap', 'bas', 'bin'].includes(ext)) return 'cmt';
         if (ext === 'mem' && /^EMM\d\.MEM$/i.test(filename)) return 'emm';
@@ -545,12 +552,85 @@
     // コアライブラリ操作
     // ----------------------------------------------------------------
 
+    // FDD のイメージをライブラリに入れてよいか (中身と大きさ)。{ ok, reason, warnings, floppy }
+    // floppy はライブラリの項目に覚えておく形 (マウントのたびに中身から決め直さないため)
+    function checkFloppyImageForLibrary(data) {
+        if (!window.XmilDiskContainer || !window.XmilDiskContainer.classifyFloppyImage) {
+            return { ok: true, warnings: [], floppy: null };
+        }
+        var cls = window.XmilDiskContainer.classifyFloppyImage(data);
+        if (cls.kind === 'reject') return { ok: false, reason: cls.reason, warnings: [], floppy: null };
+        return { ok: true, warnings: cls.warnings || [], floppy: window.XmilDiskContainer.floppyFormatForLibrary(cls) };
+    }
+
+    // FDD をドライブに入れる (前のディスクは取り出し済みであること)。storedFloppy は項目に覚えた形。
+    // 成功: { vfsPath, fddType, floppy }。失敗: ドライブは空のまま Error を投げる。
+    function insertFloppyToDrive(driveIndex, bytes, displayName, storedFloppy) {
+        if (!window.XmilDiskContainer || !window.XmilDiskContainer.insertFloppyImage) {
+            throw new Error('ディスクの読み込み部品が読み込まれていません');
+        }
+        return window.XmilDiskContainer.insertFloppyImage(module, driveIndex, bytes, displayName, storedFloppy);
+    }
+
+    // 形を覚えていない古い項目に、入れた時に決めた形を覚えさせる
+    function rememberFloppyFormat(key, floppy) {
+        if (!floppy) return;
+        var lib = getLibrary();
+        var item = lib.find(function(e) { return e.key === key; });
+        if (!item || item.floppy) return;
+        item.floppy = floppy;
+        saveLibrary(lib);
+    }
+
+    // 入れ替えの途中の形 (pending) を、今ある中身 (bytes) で確かな形にして保存する。
+    // 中身を書き換える前・中身を入れる前に呼ぶ (書き換えた後では、どちらの中身か見分けられない)。
+    // 保存できなければ例外 (呼んだ側は中身に触らない)。返り値はその項目の形 (無ければ null)
+    function settleLibraryFloppyFormat(key, bytes) {
+        var lib = getLibrary();
+        var item = lib.find(function(e) { return e.key === key; });
+        if (!item) return null;
+        if (!item.floppy || !item.floppy.pending) return item.floppy || null;
+        var settled = window.XmilDiskContainer.settleFloppyFormat(bytes, item.floppy);
+        if (settled) item.floppy = settled; else delete item.floppy;
+        saveProjectLibraryStrict(lib);
+        return settled;
+    }
+
+    // FDD の入れ替え・取り出しは 1 つずつ行う (保存領域を読んでいる間に、別の入れ替えが割り込まないように)
+    // 列が空なら、その場で始める (今までの同期的な入れ方と同じく、最初の await まではすぐ進む)
+    var fddOperationTail = Promise.resolve();
+    var fddOperationsPending = 0;
+    function runFddOperation(fn) {
+        var run;
+        fddOperationsPending++;
+        if (fddOperationsPending === 1) {
+            try { run = Promise.resolve(fn()); } catch(e) { run = Promise.reject(e); }
+        } else {
+            run = fddOperationTail.then(fn, fn);
+        }
+        // 終わったらすぐ数を戻す (呼んだ側の await より先に登録しておくので、続きの処理からは空に見える)
+        var settle = function() { fddOperationsPending--; };
+        fddOperationTail = run.then(settle, settle);
+        return run;
+    }
+    function isFddSlot(slotName) {
+        return slotName === 'drive0' || slotName === 'drive1';
+    }
+    // 外から呼ばれる取り出し (ボタン・公開 API・ライブラリからの削除)。FDD は入れ替えと同じ列に並ぶ。
+    // 入れ替えの中 (mountFromLibraryNow) からは ejectSlot をそのまま呼ぶ
+    function ejectSlotQueued(slotName) {
+        if (isFddSlot(slotName)) return runFddOperation(function() { return ejectSlot(slotName); });
+        return ejectSlot(slotName);
+    }
+
     // ファイルをライブラリに追加 (OPFS + localStorage メタ)
     async function addToLibrary(file) {
         if (projectDiskTransaction) throw new Error('X1Penプロジェクトディスクの更新中はメディアを変更できません');
         var type = detectFileType(file.name);
         if (!type) {
-            alert('不明なファイル形式です: ' + file.name + '\n対応: D88/2D/88D (FDD), HDD/HD (HDD), CAS/CMT/TAP/BAS/BIN (CMT)');
+            alert('不明なファイル形式です: ' + file.name + '\n対応: ' +
+                fddExtensions().map(function(e) { return e.toUpperCase(); }).join('/') +
+                ' (FDD), HDD/HD (HDD), CAS/CMT/TAP/BAS/BIN (CMT)');
             return null;
         }
         var ext = file.name.split('.').pop();  // 大文字/小文字保持
@@ -571,6 +651,28 @@
             return null;
         }
 
+        // FDD は中身と大きさを確かめる (知らない形・別形式は断る、少しおかしい物は警告)
+        var preloaded = null;
+        var floppyFormat = null;
+        if (type === 'fdd') {
+            try {
+                preloaded = await file.arrayBuffer();
+            } catch(e) {
+                console.error('addToLibrary read failed:', e);
+                updateStatus('追加エラー: ' + file.name);
+                return null;
+            }
+            var fddCheck = checkFloppyImageForLibrary(preloaded);
+            floppyFormat = fddCheck.floppy;
+            if (!fddCheck.ok) {
+                alert('このディスクイメージは読めません: ' + file.name + '\n' + fddCheck.reason);
+                return null;
+            }
+            if (fddCheck.warnings.length > 0) {
+                alert('注意: ' + file.name + '\n' + fddCheck.warnings.join('\n'));
+            }
+        }
+
         // 同名ファイルの上書き確認
         var lib = getLibrary();
         var existingIdx = lib.findIndex(function(e) { return e.key === key; });
@@ -582,13 +684,75 @@
 
         updateStatus('ライブラリに追加中: ' + file.name);
         try {
-            var data = await file.arrayBuffer();
-            if (window.XmilStorage) await window.XmilStorage.write(key, data);
-
-            var existingFav = (existingIdx >= 0) ? !!lib[existingIdx].favorite : false;
-            var entry = { key: key, name: file.name, type: type, ext: ext, size: file.size, addedAt: new Date().toISOString(), favorite: existingFav };
-            if (existingIdx >= 0) lib[existingIdx] = entry; else lib.push(entry);
-            saveLibrary(lib);
+            var data = preloaded || await file.arrayBuffer();
+            var commitEntry = async function() {
+                // FDD: 同じ項目がドライブに入っていれば、先に取り出して書き戻す
+                // (古いディスクの書き戻しが、新しい中身・形を上書きしないように)
+                if (type === 'fdd') {
+                    for (var sn in slotState) {
+                        if (slotState[sn] === key) await ejectSlot(sn);
+                    }
+                }
+                var current = getLibrary();
+                var idx = current.findIndex(function(e) { return e.key === key; });
+                // 戻すのは、この項目だけ (待っている間に他の項目が変わっていても消さない)
+                var previousEntry = (idx >= 0) ? cloneLibraryEntry(current[idx]) : null;
+                var existingFav = (idx >= 0) ? !!current[idx].favorite : false;
+                var newEntry = { key: key, name: file.name, type: type, ext: ext, size: file.size, addedAt: new Date().toISOString(), favorite: existingFav };
+                // FDD の形は、中身を書き終えるまで pending。途中でタブが閉じたら、次に読む時に
+                // 中身の見分けで、新しい形か前の形かを選ぶ
+                if (floppyFormat && type === 'fdd') {
+                    var previousFloppy = (previousEntry && previousEntry.floppy) ? cloneLibraryEntry(previousEntry.floppy) : null;
+                    // 前の形も入れ替えの途中なら、今ある中身で先に確かな形にしてから持つ
+                    if (previousFloppy && previousFloppy.pending) {
+                        var storedBytes = window.XmilStorage ? await window.XmilStorage.read(key) : null;
+                        previousFloppy = storedBytes ? window.XmilDiskContainer.settleFloppyFormat(storedBytes, previousFloppy) : null;
+                    }
+                    newEntry.floppy = Object.assign({}, floppyFormat, {
+                        pending: { digest: window.XmilDiskContainer.floppyBytesDigest(data), previous: previousFloppy }
+                    });
+                } else if (floppyFormat) {
+                    newEntry.floppy = floppyFormat;
+                }
+                if (idx >= 0) current[idx] = newEntry; else current.push(newEntry);
+                if (type === 'fdd') {
+                    // FDD: 中身と形 (floppy) は一緒に替える。項目の保存に失敗したら中身も書かない。
+                    // 中身の書き込みに失敗したら、項目を元に戻す
+                    saveProjectLibraryStrict(current);
+                    try {
+                        if (window.XmilStorage) await window.XmilStorage.write(key, data);
+                        if (floppyFormat) {
+                            // 中身を書き終えたので、形を確かなものにする (失敗しても pending のまま、中身から決め直すだけ)
+                            newEntry.floppy = floppyFormat;
+                            try {
+                                var settled = getLibrary();
+                                var settledIdx = settled.findIndex(function(e) { return e.key === key; });
+                                if (settledIdx >= 0) {
+                                    settled[settledIdx].floppy = floppyFormat;
+                                    saveProjectLibraryStrict(settled);
+                                }
+                            } catch (settleError) {
+                                console.warn('addToLibrary: floppy format stays pending:', settleError);
+                            }
+                        }
+                    } catch(e) {
+                        try {
+                            var rollback = getLibrary().filter(function(e) { return e.key !== key; });
+                            if (previousEntry) {
+                                var pos = Math.min(idx, rollback.length);
+                                rollback.splice(pos, 0, previousEntry);
+                            }
+                            saveProjectLibraryStrict(rollback);
+                        } catch(_) {}
+                        throw e;
+                    }
+                } else {
+                    if (window.XmilStorage) await window.XmilStorage.write(key, data);
+                    saveLibrary(current);
+                }
+                return newEntry;
+            };
+            var entry = (type === 'fdd') ? await runFddOperation(commitEntry) : await commitEntry();
             updateStatus('追加完了: ' + file.name);
             renderLibraryList();
             updateCapacityDisplay();
@@ -688,6 +852,16 @@
         var key = 'remote_' + source.sourceId;
         var ext = file.name.split('.').pop();
         var data = await file.arrayBuffer();
+        var floppyFormat = null;
+        if (type === 'fdd') {
+            var fddCheck = checkFloppyImageForLibrary(data);
+            if (!fddCheck.ok) throw new Error('このディスクイメージは読めません: ' + fddCheck.reason);
+            floppyFormat = fddCheck.floppy;
+            if (fddCheck.warnings.length > 0) {
+                console.warn('外部メディアの注意:', file.name, fddCheck.warnings);
+                updateStatus('注意: ' + file.name + ' — ' + fddCheck.warnings.join(' / '));
+            }
+        }
         var baselineDigest = await sha256Hex(data);
         if (window.XmilStorage) await window.XmilStorage.ensureCapacity(file.size);
 
@@ -715,6 +889,7 @@
                     lastRemoteState: 'unchanged'
                 }
             };
+            if (floppyFormat) entry.floppy = floppyFormat;
             if (source.strongEtag) entry.externalSource.strongEtag = source.strongEtag;
             var lib = getLibrary();
             lib.push(entry);
@@ -736,8 +911,14 @@
         return committedEntry;
     }
 
-    // ライブラリからスロットにマウント
-    async function mountFromLibrary(key, slotName) {
+    // ライブラリからスロットにマウント。入ったら true、入らなかったら false (Share モードで断った時は null)
+    // FDD は 1 つずつ行う (runFddOperation)
+    function mountFromLibrary(key, slotName) {
+        if (isFddSlot(slotName)) return runFddOperation(function() { return mountFromLibraryNow(key, slotName); });
+        return mountFromLibraryNow(key, slotName);
+    }
+
+    async function mountFromLibraryNow(key, slotName) {
         if (isEphemeralX1PenShare()) {
             var message = 'Share モードでは保存済みメディアをマウントできません';
             updateStatus(message);
@@ -747,12 +928,12 @@
         }
         if (projectDiskTransaction) throw new Error('X1Penプロジェクトディスクの更新中はメディアを変更できません');
         var entry = getLibrary().find(function(e) { return e.key === key; });
-        if (!entry) { alert('ファイルが見つかりません'); return; }
+        if (!entry) { alert('ファイルが見つかりません'); return false; }
 
         // タイプガード
         if (entry.type !== SLOT_TYPES[slotName]) {
             console.error('Type mismatch: cannot mount', entry.type, 'to slot', slotName);
-            return;
+            return false;
         }
 
         // 同一ファイルが他スロットにマウント中なら先にeject (二重マウント防止)
@@ -766,28 +947,52 @@
         if (slotState[slotName]) await ejectSlot(slotName);
 
         // OPFS → VFS
-        if (!window.XmilStorage) { alert('ストレージが初期化されていません'); return; }
+        if (!window.XmilStorage) { alert('ストレージが初期化されていません'); return false; }
         var data = await window.XmilStorage.read(key);
-        if (!data) { alert('ストレージからファイルを読み込めませんでした: ' + entry.name); return; }
+        if (!data) { alert('ストレージからファイルを読み込めませんでした: ' + entry.name); return false; }
 
-        // ext フォールバック (古いデータで ext が欠落している場合)
-        var ext = entry.ext != null ? entry.ext : (entry.name.split('.').pop() || 'd88');
-        var vfsPath = slotToVfsPath(slotName, ext);
-        writeFileToVFS(vfsPath, new Uint8Array(data));
+        // FDD: 入れ替えの途中の形は、入れる前に (ゲストが書き換える前に) 今ある中身で確かな形にして保存する
+        if (entry.type === 'fdd' && entry.floppy && entry.floppy.pending) {
+            try {
+                entry = Object.assign({}, entry);
+                entry.floppy = settleLibraryFloppyFormat(key, data);
+            } catch(e) {
+                console.error('settleLibraryFloppyFormat failed:', e);
+                updateStatus('マウント失敗: ' + entry.name + ': ディスクの形を保存できませんでした');
+                return false;
+            }
+        }
 
-        // エミュレータに通知
-        // js_insert_disk(const char* path, int drive) — platform_main.cpp
+        var vfsPath;
+        if (slotName === 'drive0' || slotName === 'drive1') {
+            // FDD: 形 (D88 / べた) は中身で決め、VFS のパス (/fdd0.d88 か /fdd0.2d) も決める。
+            // 前のディスクは上の ejectSlot() で、C の取り出し → 保存領域への書き戻し → 片付けまで済んでいる
+            var driveIndex = slotName === 'drive0' ? 0 : 1;
+            if (!module) { updateStatus('エミュレーターの準備ができていません: ' + entry.name); return false; }
+            try {
+                var inserted = insertFloppyToDrive(driveIndex, new Uint8Array(data), entry.name, entry.floppy);
+                vfsPath = inserted.vfsPath;
+                fddDiskType[driveIndex] = inserted.fddType;
+                if (!entry.floppy) rememberFloppyFormat(key, inserted.floppy);
+            } catch(e) {
+                console.error('FDD mount failed:', slotName, e);
+                fddDiskType[driveIndex] = null;
+                updateStatus('マウント失敗: ' + (e && e.message ? e.message : entry.name));
+                updateSlotUI(slotName, null);
+                return false;
+            }
+        } else {
+            // ext フォールバック (古いデータで ext が欠落している場合)
+            var ext = entry.ext != null ? entry.ext : (entry.name.split('.').pop() || 'd88');
+            vfsPath = slotToVfsPath(slotName, ext);
+            writeFileToVFS(vfsPath, new Uint8Array(data));
+        }
+
+        // エミュレータに通知 (FDD は上で入れた)
         if (module) {
             try {
-                if (slotName === 'drive0') {
-                    module.ccall('js_insert_disk', null, ['string', 'number'], [vfsPath, 0]);
-                    // D88 ディスクタイプ判定
-                    var arr = new Uint8Array(data);
-                    fddDiskType[0] = (arr.length > 0x1C && arr[0x1B] === 0x20) ? '2hd' : '2d';
-                } else if (slotName === 'drive1') {
-                    module.ccall('js_insert_disk', null, ['string', 'number'], [vfsPath, 1]);
-                    var arr2 = new Uint8Array(data);
-                    fddDiskType[1] = (arr2.length > 0x1C && arr2[0x1B] === 0x20) ? '2hd' : '2d';
+                if (slotName === 'drive0' || slotName === 'drive1') {
+                    // 済み
                 } else if (slotName === 'hdd0') {
                     module.ccall('js_set_sasi_path', null, ['string', 'number'], [vfsPath, 0]);
                 } else if (slotName === 'hdd1') {
@@ -799,7 +1004,7 @@
                     var cmtFreq = (module._js_get_cmt_freq ? module._js_get_cmt_freq() >>> 0 : 1);
                     if (cmtFreq === 0) {
                         updateStatus('テープロード失敗: ' + entry.name + ' (対応していない形式の可能性があります)');
-                        return;  // slotState を更新しない
+                        return false;  // slotState を更新しない
                     }
                 } else if (slotName.startsWith('emm')) {
                     // EMM: VFS にファイルが配置済み → C++ エラーフラグ/キャッシュ無効化
@@ -821,6 +1026,7 @@
         updateSlotUI(slotName, entry.name);
         renderLibraryList();
         updateStatus('マウント完了: ' + entry.name + ' → ' + slotName);
+        return true;
     }
 
     // URL launch intents may allocate zero-filled EMM for this document only.
@@ -909,10 +1115,25 @@
 
         // C++がVFSを更新した後にOPFSへ保存
         // flush 失敗してもスロット状態はクリアする（不整合防止）
+        // 書き戻しが既に走っていた時は、それが終わったあとにまだ書かれた分があれば、もう一度書き戻す
+        var flushedClean = true;
         try {
-            if (slotDirty[slotName]) await flushSlot(slotName);
+            for (var flushTry = 0; slotDirty[slotName] && flushTry < 5; flushTry++) {
+                await flushSlot(slotName);
+            }
+            if (slotDirty[slotName]) flushedClean = false;
         } catch(e) {
+            flushedClean = false;
             console.error('ejectSlot flush failed:', slotName, e);
+        }
+        // FDD: 書き戻しが済んだら、このマウントの VFS のファイルを消す (済まなければ残しておく)
+        if (isFddSlot(slotName) && flushedClean && slotVfsPath[slotName] && module && module.FS &&
+            window.XmilDiskContainer && window.XmilDiskContainer.isFloppyMountPath &&
+            window.XmilDiskContainer.isFloppyMountPath(slotVfsPath[slotName])) {
+            try { module.FS.unlink(slotVfsPath[slotName]); } catch(e) {}
+        }
+        if (!flushedClean && isFddSlot(slotName)) {
+            updateStatus('注意: ' + slotName + ' のディスクの書き戻しが済んでいません (変更が保存されていない可能性があります)');
         }
 
         // EMM: VFS ファイルも削除
@@ -1038,12 +1259,17 @@
     }
 
     async function mountProjectDiskBytes(key, entry, bytes) {
-        var ext = entry.ext != null ? entry.ext : (entry.name.split('.').pop() || 'd88');
-        var vfsPath = slotToVfsPath('drive0', ext);
-        writeFileToVFS(vfsPath, new Uint8Array(bytes));
-        if (module) module.ccall('js_insert_disk', null, ['string', 'number'], [vfsPath, 0]);
-        var arr = new Uint8Array(bytes);
-        fddDiskType[0] = (arr.length > 0x1C && arr[0x1B] === 0x20) ? '2hd' : '2d';
+        // 前のディスクは beginProjectDiskTransaction() で書き戻し・取り出し済み
+        if (!module) throw projectDiskFailure('PROJECT_DISK_MOUNT_FAILED', 'エミュレーターの準備ができていません');
+        var inserted;
+        try {
+            inserted = insertFloppyToDrive(0, new Uint8Array(bytes), entry.name, entry.floppy);
+        } catch(e) {
+            fddDiskType[0] = null;
+            throw projectDiskFailure('PROJECT_DISK_MOUNT_FAILED', e && e.message ? e.message : 'FDD0にディスクを入れられませんでした');
+        }
+        var vfsPath = inserted.vfsPath;
+        fddDiskType[0] = inserted.fddType;
         slotState.drive0 = key;
         slotVfsPath.drive0 = vfsPath;
         slotDirty.drive0 = false;
@@ -1094,8 +1320,14 @@
                     vfsPath: slotVfsPath[slotName]
                 };
             }
+            var detachedPath = slotVfsPath.drive0;
             if (module && module._js_eject_disk) module._js_eject_disk(0);
             tx.detached = true;
+            // 書き戻しは上の flushAllDirty で済んでいる。このマウントの VFS のファイルを消す
+            if (module && module.FS && window.XmilDiskContainer && window.XmilDiskContainer.isFloppyMountPath &&
+                window.XmilDiskContainer.isFloppyMountPath(detachedPath)) {
+                try { module.FS.unlink(detachedPath); } catch(e) {}
+            }
             clearDrive0Bookkeeping();
             return tx;
         } catch (error) {
@@ -1175,11 +1407,17 @@
                 addedAt: new Date().toISOString(),
                 favorite: false,
                 x1penProject: true,
+                floppy: window.XmilDiskContainer.settleFloppyFormat(tx.bytes, tx.entry.floppy || null),
                 sourceKey: tx.entry.key,
                 sourceHash: tx.hash,
                 projectCreatedAt: new Date().toISOString()
             };
             library.push(targetEntry);
+        }
+        // 中身を書き換えるので、入れ替えの途中の形は、元の中身で確かな形にしておく
+        if (targetEntry.floppy && targetEntry.floppy.pending) {
+            targetEntry.floppy = window.XmilDiskContainer.settleFloppyFormat(tx.bytes, targetEntry.floppy);
+            if (!targetEntry.floppy) delete targetEntry.floppy;
         }
         targetEntry.size = bytes.byteLength;
         targetEntry.projectMode = projectMode;
@@ -1320,15 +1558,19 @@
             return;
         }
 
-        // マウント中なら先にeject
-        for (var sn in slotState) {
-            if (slotState[sn] === key) await ejectSlot(sn);
-        }
-
-        if (window.XmilStorage) {
-            try { await window.XmilStorage.remove(key); } catch(e) {}
-        }
-        saveLibrary(getLibrary().filter(function(e) { return e.key !== key; }));
+        // マウント中なら先にeject。FDD は入れ替えと同じ列で、列の中でマウントを確かめ直してから消す
+        // (読み込み中のマウントが、消した後に入ってしまわないように)
+        var removeEntry = async function() {
+            for (var sn in slotState) {
+                if (slotState[sn] === key) await ejectSlot(sn);
+            }
+            if (window.XmilStorage) {
+                try { await window.XmilStorage.remove(key); } catch(e) {}
+            }
+            saveLibrary(getLibrary().filter(function(e) { return e.key !== key; }));
+        };
+        if (entry.type === 'fdd') await runFddOperation(removeEntry);
+        else await removeEntry();
         renderLibraryList();
         updateCapacityDisplay();
         updateStatus('削除完了: ' + entry.name);
@@ -1391,6 +1633,13 @@
             return Promise.resolve();
         }
 
+        // FDD: C の写しを VFS に書き出してから、どこまでの書き込みを保存するか (epoch) を決める。
+        // 間に JS の待ちを挟まないので、この epoch までの書き込みは必ず VFS に入っている
+        if (isFddSlot(slotName) && module && module._js_fdd_flush) {
+            if (module._js_fdd_flush() !== 0) {
+                return Promise.reject(new Error('FDD flush failed: C++ track buffers could not be written to VFS'));
+            }
+        }
         var pages = slotDirtyPages[slotName];
         slotDirtyPages[slotName] = null;
         var epochAtStart = slotDirtyEpoch[slotName] || 0;
@@ -1767,6 +2016,15 @@
             if (warnPtr) {
                 var sectionWarn = UTF8ToString(warnPtr);
                 if (sectionWarn) warnings.push(sectionWarn + ' の読み込み失敗');
+            }
+            // 入っているディスクの形 (D88 / べた / 空) がステートと違ったドライブ
+            if (module._js_get_fdd_state_mismatch) {
+                var fddMismatch = module._js_get_fdd_state_mismatch();
+                for (var fdi = 0; fdi < 2; fdi++) {
+                    if (fddMismatch & (1 << fdi)) {
+                        warnings.push('FDD' + fdi + ' のディスクの形がステートと違います (読み書きの途中の状態は捨てました)');
+                    }
+                }
             }
             if (warnings.length > 0) {
                 updateStatus('ステートロード完了 (注意: ' + warnings.join('; ') + ')');
@@ -2911,8 +3169,8 @@
         // 新FDDパネルのイジェクトボタン
         for (var di = 0; di < 2; di++) {
             (function(d) {
-                if (elements.fddEject[d])   elements.fddEject[d].addEventListener('click',   function() { ejectSlot('drive' + d).catch(function(e) { console.error('eject failed:', e); }); });
-                if (elements.fddHwEject[d]) elements.fddHwEject[d].addEventListener('click', function() { ejectSlot('drive' + d).catch(function(e) { console.error('eject failed:', e); }); });
+                if (elements.fddEject[d])   elements.fddEject[d].addEventListener('click',   function() { ejectSlotQueued('drive' + d).catch(function(e) { console.error('eject failed:', e); }); });
+                if (elements.fddHwEject[d]) elements.fddHwEject[d].addEventListener('click', function() { ejectSlotQueued('drive' + d).catch(function(e) { console.error('eject failed:', e); }); });
             })(di);
         }
 
@@ -4076,6 +4334,50 @@
     }
 
     // X1Pen 用: コントロール API
+    // 一時ディスクを入れる (X1Pen PROGRAM ディスク用)。呼ぶのは runFddOperation の中から
+    async function mountTempDiskNow(arrayBuffer, slotName) {
+        // 既存ディスクが通常マウントなら flush/eject して変更を保存
+        if (slotState[slotName] && (!isEphemeralSlot(slotName)
+            || !isX1PenTemporarySlot(slotName))) {
+            try { await ejectSlot(slotName); } catch(e) {}
+        }
+        var vfsPath = slotToVfsPath(slotName, 'd88');
+        var driveIndex = slotName === 'drive0' ? 0 : 1;
+        var image = new Uint8Array(arrayBuffer);
+        if (!module || !module.FS || !module._js_eject_disk) throw new Error('VFS is not available');
+        // The native eject flushes a dirty track of the disk in the drive into its backing
+        // file, which for a previous temporary disk is vfsPath: eject before overwriting it.
+        module._js_eject_disk(driveIndex);
+        try {
+            // Unlike writeFileToVFS, a failed write must stop the caller before it boots the drive
+            module.FS.writeFile(vfsPath, image);
+            if (module.ccall('js_insert_disk', 'number', ['string', 'number'], [vfsPath, driveIndex]) !== 0) {
+                throw new Error('Temporary disk image could not be inserted');
+            }
+            if (!buffersEqual(module.FS.readFile(vfsPath), image)) {
+                throw new Error('Temporary disk image was not written intact');
+            }
+        } catch (e) {
+            // Leave the drive empty rather than holding a partial image
+            module._js_eject_disk(driveIndex);
+            fddDiskType[driveIndex] = null;
+            slotState[slotName] = null;
+            slotVfsPath[slotName] = null;
+            slotEphemeral[slotName] = false;
+            slotDirty[slotName] = false;
+            slotDirtyPages[slotName] = null;
+            throw e;
+        }
+        fddDiskType[driveIndex] = (window.XmilDiskContainer && window.XmilDiskContainer.floppyLampType)
+            ? window.XmilDiskContainer.floppyLampType(image) : '2d';
+        slotState[slotName] = '__x1pen_temp__';
+        slotVfsPath[slotName] = vfsPath;
+        slotEphemeral[slotName] = true;
+        slotDirty[slotName] = false;
+        slotDirtyPages[slotName] = null;
+        // saveMountState() は呼ばない (一時マウント)
+}
+
     window.XmilControls = {
         // Reset
         iplReset: onIplResetClick,
@@ -4171,43 +4473,9 @@
         cmtFf:   function() { if (module && module._js_cmt_ff) module._js_cmt_ff(); },
         cmtRew:  function() { if (module && module._js_cmt_rew) module._js_cmt_rew(); },
 
-        // 一時ディスクマウント (X1Pen PROGRAM ディスク用)
-        mountTempDisk: async function(arrayBuffer, slotName) {
-            // 既存ディスクが通常マウントなら flush/eject して変更を保存
-            if (slotState[slotName] && (!isEphemeralSlot(slotName)
-                || !isX1PenTemporarySlot(slotName))) {
-                try { await ejectSlot(slotName); } catch(e) {}
-            }
-            var vfsPath = slotToVfsPath(slotName, 'd88');
-            var driveIndex = slotName === 'drive0' ? 0 : 1;
-            var image = new Uint8Array(arrayBuffer);
-            if (!module || !module.FS || !module._js_eject_disk) throw new Error('VFS is not available');
-            // The native eject flushes a dirty track of the disk in the drive into its backing
-            // file, which for a previous temporary disk is vfsPath: eject before overwriting it.
-            module._js_eject_disk(driveIndex);
-            try {
-                // Unlike writeFileToVFS, a failed write must stop the caller before it boots the drive
-                module.FS.writeFile(vfsPath, image);
-                module.ccall('js_insert_disk', null, ['string', 'number'], [vfsPath, driveIndex]);
-                if (!buffersEqual(module.FS.readFile(vfsPath), image)) {
-                    throw new Error('Temporary disk image was not written intact');
-                }
-            } catch (e) {
-                // Leave the drive empty rather than holding a partial image
-                module._js_eject_disk(driveIndex);
-                slotState[slotName] = null;
-                slotVfsPath[slotName] = null;
-                slotEphemeral[slotName] = false;
-                slotDirty[slotName] = false;
-                slotDirtyPages[slotName] = null;
-                throw e;
-            }
-            slotState[slotName] = '__x1pen_temp__';
-            slotVfsPath[slotName] = vfsPath;
-            slotEphemeral[slotName] = true;
-            slotDirty[slotName] = false;
-            slotDirtyPages[slotName] = null;
-            // saveMountState() は呼ばない (一時マウント)
+        // 一時ディスクマウント (X1Pen PROGRAM ディスク用)。ライブラリからの入れ替えと同じ列に並ぶ
+        mountTempDisk: function(arrayBuffer, slotName) {
+            return runFddOperation(function() { return mountTempDiskNow(arrayBuffer, slotName); });
         },
 
         // EMM スロット操作
@@ -4876,7 +5144,7 @@
         detectFileType:    detectFileType,
         mountFromLibrary:  mountFromLibrary,
         mountTemporaryEmm: mountTemporaryEmm,
-        ejectSlot:         ejectSlot,
+        ejectSlot:         ejectSlotQueued,
         flushSlot:         flushSlot,
         getSlotState:      function() { return Object.assign({}, slotState); },
         getSlotGeneration: function(slotName) { return slotGeneration[slotName] || 0; },
@@ -4894,6 +5162,7 @@
         touchRemoteLibraryEntry: touchRemoteLibraryEntry,
         syncExternalLibraryEntrySize: syncExternalLibraryEntrySize,
         saveLibrary:       saveLibrary,
+        settleLibraryFloppyFormat: settleLibraryFloppyFormat,
         renderLibraryList: renderLibraryList,
         updateStatus:      updateStatus,
         // ステートセーブ/ロード

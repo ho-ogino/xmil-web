@@ -16,6 +16,7 @@
 #include "X1_EMM.H"
 #include "X1_SASI.H"
 #include "X1_PCG.H"
+#include "X1_FDC.H"
 #include "state_save.h"
 
 // Draw.cpp / PALETTES.CPP の関数（C++ linkage）
@@ -461,6 +462,7 @@ int load_full_state(const BYTE *data, int size)
 
     // 5. Devices with events
     load_section_warn(parse_data, parse_size, body, "CTC0", ctc_load_state, warn, wmax);
+    fdc_begin_state_load();
     load_section_warn(parse_data, parse_size, body, "FDC0", fdc_load_state, warn, wmax);
     load_section_warn(parse_data, parse_size, body, "CMT0", cmt_load_state, warn, wmax);
     load_section_warn(parse_data, parse_size, body, "DMA0", dma_load_state, warn, wmax);
@@ -468,6 +470,7 @@ int load_full_state(const BYTE *data, int size)
     // 6. Simple struct devices
     load_section_warn(parse_data, parse_size, body, "FD2D", fdd2d_load_state, warn, wmax);
     load_section_warn(parse_data, parse_size, body, "FD88", fddd88_load_state, warn, wmax);
+    fdc_finish_state_load();
     load_section_warn(parse_data, parse_size, body, "SIO0", sio_load_state, warn, wmax);
     load_section_warn(parse_data, parse_size, body, "8255", ppi_load_state, warn, wmax);
     load_memory(parse_data, parse_size, body, "SCPU", &scpu, sizeof(scpu));

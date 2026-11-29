@@ -106,6 +106,11 @@ int curdataflush(void) {
 	if (!curwrite) {
 		return(0);
 	}
+	if ((curdrv < 0) || (curdrv > 3)) {
+		// どのドライブの写しか分からない書き込みは捨てる
+		curwrite = 0;
+		return(-1);
+	}
 	if ((!curfp) || (!cursize)) {
 		return(-1);
 	}
@@ -193,6 +198,11 @@ static	int		lastflag = FALSE;
 		cursct = sector;
 		p = D88_BUF;
 		for (sec=0; sec<40;) {
+			// セクタの見出しと中身が、読み込んだトラックの中に収まっていること
+			if ((DWORD)(p - D88_BUF) + sizeof(D88_SECTOR) > cursize ||
+				(DWORD)(p - D88_BUF) + sizeof(D88_SECTOR) + ((D88_SECTOR *)p)->size > cursize) {
+				goto seekerror;
+			}
 			if ((WORD)((D88_SECTOR *)p)->r == sector) {
 				memcpy(&cursec, p, sizeof(D88_SECTOR));
 				curdata = p + sizeof(D88_SECTOR);
@@ -223,9 +233,11 @@ void drvflush(short drv) {
 
 	if (curdrv == drv) {
 		curdataflush();
+		// 書き戻せなかったときも、ドライブを手放すなら写しの書き込みも一緒に捨てる
 		curdrv = -1;
 		curtrk = -1;
 		cursct = -1;
+		curwrite = 0;
 	}
 }
 
@@ -293,14 +305,26 @@ short fdd_crc_d88(void) {
 		goto crcerror_d88;
 	}
 	p = D88_BUF;
+	if (cursize < sizeof(D88_SECTOR)) {
+		goto crcerror_d88;
+	}
+	// トラックを 1 周したら、最初の ID に戻る
+	if ((((D88_SECTOR *)p)->sectors == 0) ||
+		(crcnum >= ((D88_SECTOR *)p)->sectors)) {
+		crcnum = 0;
+	}
 	for (sec=0; sec<crcnum;) {
 		if (++sec >= ((D88_SECTOR *)p)->sectors) {
+			goto crcerror_d88;
+		}
+		// 次のセクタの見出しが、読み込んだトラックの中に収まっていること
+		if ((DWORD)(p - D88_BUF) + sizeof(D88_SECTOR) + ((D88_SECTOR *)p)->size + sizeof(D88_SECTOR) > cursize) {
 			goto crcerror_d88;
 		}
 		p += ((D88_SECTOR *)p)->size;
 		p += sizeof(D88_SECTOR);
 	}
-	*(long *)FDC.crc_dat = *(long *)p;
+	memcpy(FDC.crc_dat, p, 4);
 	FDC.rreg = ((D88_SECTOR *)p)->c;				// ??? ﾒﾙﾍﾝｳﾞｪｰﾙ
 	crcnum++;
 	if (((D88_SECTOR *)p)->stat) {
@@ -530,6 +554,7 @@ void endoftrack(void) {
 
 	curdataflush();						// write cache flush &
 	curdrv = -1;						// use D88_BUF[] for temp
+	curwrite = 0;
 
 	head = &d88head[FDC.drv];
 	trk = (FDC.c << 1) + (WORD)FDC.h;
@@ -575,6 +600,14 @@ void endoftrack(void) {
 	file_seek(hdr, 0, 0);
 	file_write(hdr, head, sizeof(D88_HEADER));
 	file_close(hdr);
+#ifdef __EMSCRIPTEN__
+	// トラックを書いた (フォーマット) ことを JS に知らせる (保存領域へ書き戻すため)
+	EM_ASM({
+		if (window.XMillennium && window.XMillennium.onFddWrite) {
+			window.XMillennium.onFddWrite($0);
+		}
+	}, (int)FDC.drv);
+#endif
 }
 
 
@@ -722,9 +755,18 @@ int fddd88_save_state(BYTE *buf, int maxlen) {
 
 int fddd88_load_state(const BYTE *buf, int len) {
 	int pos = 0;
+	int drv;
+	D88_HEADER saved_head[4];
 
-	/* d88head[4] */
-	SS_READ(buf, pos, d88head, sizeof(d88head));
+	/* d88head[4]: 今入っているディスクのヘッダー (入れた時に読んだ物) を正とし、ステートの値では上書きしない。
+	 * ステートでも今でも D88 なのにヘッダー (書き込み禁止・トラックの位置など) が違えば、別のディスクとして扱う */
+	SS_READ(buf, pos, saved_head, sizeof(saved_head));
+	for (drv = 0; drv < 4; drv++) {
+		if ((DISKNUM[drv] == DRV_FMT88) && (fdc_saved_disknum[drv] == DRV_FMT88) &&
+			(memcmp(&saved_head[drv], &d88head[drv], sizeof(D88_HEADER)) != 0)) {
+			fdc_state_mismatch |= (BYTE)(1 << drv);
+		}
+	}
 	/* cursec */
 	SS_READ(buf, pos, &cursec, sizeof(cursec));
 	/* scalar statics */
@@ -756,6 +798,19 @@ int fddd88_load_state(const BYTE *buf, int len) {
 			curdata = D88_BUF + offset;
 		else
 			curdata = &D88_BUF[16];  /* safe fallback (same as seekerror) */
+	}
+
+	/* トラックの写しが、今 D88 でない (またはステートで D88 でなかった、ヘッダーが違う) ドライブを指していれば捨てる */
+	if ((curdrv >= 0) && (curdrv < 4) &&
+		((DISKNUM[curdrv] != DRV_FMT88) || (fdc_saved_disknum[curdrv] != DRV_FMT88) ||
+		 (fdc_state_mismatch & (1 << curdrv)))) {
+		curdrv = -1;
+		curtrk = -1;
+		cursct = -1;
+		curfp = 0;
+		cursize = 0;
+		curwrite = 0;
+		curdata = &D88_BUF[16];
 	}
 
 	return 0;

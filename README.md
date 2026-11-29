@@ -6,7 +6,7 @@ SHARP X1 シリーズ（X1 / X1turbo / X1turboZ）のエミュレータ「X mill
 ## 機能
 
 - X1 / X1turbo / X1turboZ をサポート
-- フロッピーディスク（D88 / 2D 形式）
+- フロッピーディスク（D88 形式と、ヘッダーの無いべた形式 `.2d` `.dsk` `.2dd` `.2hd` `.hdm` `.img`。2D・2DD・2HD、LSX-Dodgers の各形式）
 - カセットテープ（CAS / CMT / TAP 形式、APSS ヘッドサーチ対応）
 - SASI ハードディスク（最大 2 スロット）
 - PSG / FM 音源（YM2151）

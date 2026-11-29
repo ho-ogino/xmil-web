@@ -73,10 +73,21 @@
         if (/^EMM\d\.MEM$/i.test(clean)) return 'emm';
         var dot = clean.lastIndexOf('.');
         var ext = dot >= 0 ? clean.slice(dot + 1).toLowerCase() : '';
-        if (ext === 'd88' || ext === '2d' || ext === '88d') return 'fdd';
+        // FDD: D88 と、べた (2D/2DD/2HD)。形は中身で決める (disk_container.js の classifyFloppyImage)
+        if (['d88', '88d', '2d', 'dsk', '2dd', '2hd', 'hdm', 'img'].indexOf(ext) >= 0) return 'fdd';
         if (ext === 'hdd' || ext === 'hd') return 'hdd';
         if (ext === 'cas' || ext === 'cmt' || ext === 'tap' || ext === 'bas' || ext === 'bin') return 'cmt';
         return null;
+    }
+
+    // mountFromLibrary() は入らなかった時に false を返す (読めないディスク・ドライブが断った等。Share モードは null)。
+    // そのときは、ほかの失敗と同じく failures に載せる
+    async function mountOrFail(core, entry, slot) {
+        var mounted = await core.mountFromLibrary(entry.key, slot);
+        var state = (typeof core.getSlotState === 'function') ? core.getSlotState() : null;
+        if (mounted === false || mounted === null || (state && state[slot] !== entry.key)) {
+            fail('MOUNT_FAILED', (entry.name || 'メディア') + ' を ' + slot + ' に入れられませんでした');
+        }
     }
 
     function validateOpaque(value, minimum) {
@@ -443,7 +454,7 @@
                     if (core && typeof core.touchRemoteLibraryEntry === 'function') {
                         stored = core.touchRemoteLibraryEntry(sourceId, remoteState) || stored;
                     }
-                    if (item.slot) await core.mountFromLibrary(stored.key, item.slot);
+                    if (item.slot) await mountOrFail(core, stored, item.slot);
                     successes.push({ entry: stored, slot: item.slot, filename: stored.name,
                         reused: true, remoteState: remoteState });
                     if (remoteState === 'changed') mostImportantRemoteState = 'changed';
@@ -481,7 +492,7 @@
                     fail('LIBRARY_ADD_FAILED', 'ライブラリに追加できませんでした'
                         + (limit ? '（' + limit + 'MiB上限）' : ''));
                 }
-                if (item.slot) await core.mountFromLibrary(entry.key, item.slot);
+                if (item.slot) await mountOrFail(core, entry, item.slot);
                 successes.push({ entry: entry, slot: item.slot, filename: filename,
                     reused: false, remoteState: 'unchanged' });
             } catch (error) {

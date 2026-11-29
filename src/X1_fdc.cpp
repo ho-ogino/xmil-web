@@ -26,6 +26,10 @@
 		char		FDC_PATH[X1_MAX_PATH];
 		BYTE		WRITEPT[4] = {0, 0, 0, 0};
 		BYTE		DISKNUM[4] = {0, 0, 0, 0};
+		// ステートに記録されていた DISKNUM (FDC0 を読んだ時に入る。読めなければ FDC_SAVED_UNKNOWN)
+		BYTE		fdc_saved_disknum[4] = {FDC_SAVED_UNKNOWN, FDC_SAVED_UNKNOWN, FDC_SAVED_UNKNOWN, FDC_SAVED_UNKNOWN};
+		// ステートと今入っているディスクで処理 (D88/べた/空) が違ったドライブ (bit0-3)
+		BYTE		fdc_state_mismatch = 0;
 		BYTE		driveset = 0;
 #if !T_TUNE
 		BYTE		fdcdummyread = 0;
@@ -320,6 +324,31 @@ X1_IOW x1_fdc_w(WORD port, BYTE value) {
 				break;
 
 			case 0xc:							// ﾘｰﾄﾞ ｱﾄﾞﾚｽ
+				{
+					// 先に ID を作り、ID が無ければ (トラックの外・密度違い・壊れたセクタ) データを出さない
+					short noid = 1;
+					switch(DISKNUM[FDC.drv]) {
+						case DRV_EMPTY:
+							break;
+						case DRV_FMT2D:
+							noid = fdd_crc_2d();
+							break;
+						default:
+							noid = fdd_crc_d88();
+							break;
+					}
+					if (noid) {
+						// 前のコマンドの転送の予約も止める (DRQ も DMA も出さない)
+#if T_TUNE
+						event_remove(&fdc_rw_event);
+#else
+						fdcdummyread = 0;
+#endif
+						FDC.crc_off = 6;
+						dma.DMA_REDY = 8;
+						break;
+					}
+				}
 				FDC.crc_off = 0;
 #if T_TUNE
 				if (FDC.motor) {
@@ -335,16 +364,6 @@ X1_IOW x1_fdc_w(WORD port, BYTE value) {
 					}
 				}
 #endif
-				switch(DISKNUM[FDC.drv]) {
-					case DRV_EMPTY:
-						break;
-					case DRV_FMT2D:
-						fdd_crc_2d();
-						break;
-					default:
-						fdd_crc_d88();
-						break;
-				}
 				break;
 
 			case 0xd:						// ﾌｫｰｽ.ｲﾝﾀﾗﾌﾟﾄ
@@ -695,17 +714,45 @@ int fdc_save_state(BYTE *buf, int maxlen) {
 	return pos;
 }
 
+void fdc_begin_state_load(void) {
+	int drv;
+	for (drv = 0; drv < 4; drv++) {
+		fdc_saved_disknum[drv] = FDC_SAVED_UNKNOWN;
+	}
+	fdc_state_mismatch = 0;
+}
+
 int fdc_load_state(const BYTE *buf, int len) {
 	int pos = 0;
+	int drv;
+	BYTE cur_writept[4];
+	BYTE cur_disknum[4];
+	BYTE saved_writept[4];
+	BYTE saved_disknum[4];
+
+	// どの処理で読むか (DISKNUM) とライトプロテクト (WRITEPT) は、
+	// ステートの値でなく、今入っているディスクの値を残す。
+	memcpy(cur_writept, WRITEPT, 4);
+	memcpy(cur_disknum, DISKNUM, 4);
 
 	/* FDC_REGS struct */
 	SS_READ(buf, pos, &FDC, sizeof(FDC));
 	/* WRITEPT[4], DISKNUM[4] */
-	SS_READ(buf, pos, WRITEPT, 4);
-	SS_READ(buf, pos, DISKNUM, 4);
+	SS_READ(buf, pos, saved_writept, 4);
+	SS_READ(buf, pos, saved_disknum, 4);
 	/* driveset, readdiag */
 	SS_READ_U8(buf, pos, driveset);
 	SS_READ_U16(buf, pos, readdiag);
+
+	memcpy(WRITEPT, cur_writept, 4);
+	memcpy(DISKNUM, cur_disknum, 4);
+	memcpy(fdc_saved_disknum, saved_disknum, 4);
+	fdc_state_mismatch = 0;
+	for (drv = 0; drv < 4; drv++) {
+		if (saved_disknum[drv] != cur_disknum[drv]) {
+			fdc_state_mismatch |= (BYTE)(1 << drv);
+		}
+	}
 
 #if T_TUNE
 	/* fdc_busy_event — read first, then apply */
@@ -753,5 +800,23 @@ int fdc_load_state(const BYTE *buf, int len) {
 #endif
 
 	return 0;
+}
+
+// 全部の節を読んだあとに呼ぶ。FD2D (べたの形の違い) と DMA0 は FDC0 より後に読まれるため、
+// 選ばれているドライブの処理や形がステートと違うなら、ここで途中のコマンドを打ち切る
+// (ドライブを選び直した時と同じ、コマンド無しの状態にする)。
+void fdc_finish_state_load(void) {
+	if ((FDC.drv >= 0) && (FDC.drv < 4) && (fdc_state_mismatch & (1 << FDC.drv))) {
+#if T_TUNE
+		event_remove(&fdc_rw_event);
+		event_remove(&fdc_busy_event);
+#endif
+		FDC.cmnd = 0;
+		FDC.type = 0;
+		FDC.off = 0;
+		FDC.crc_off = 6;
+		FDC.busyclock = 0;
+		dma.DMA_REDY = 8;			// <- DMA ﾉ ﾚﾃﾞｨｼﾝｺﾞｳ ｦ ｸﾘｱ
+	}
 }
 

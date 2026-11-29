@@ -75,6 +75,9 @@ test('filename parsing, sanitizing, and media detection preserve safe Unicode ex
   assert.equal(sanitizeFilename('<img src=x onerror=alert(1)>.d88'), '_img src=x onerror=alert(1)_.d88');
   assert.equal(sanitizeFilename('../bad\r\nname.d88'), '.._bad__name.d88');
   assert.equal(detectMediaType('日本語😀.D88'), 'fdd');
+  for (const name of ['A.2D', 'A.DSK', 'a.2dd', 'A.2HD', 'A.HDM', 'A.IMG']) {
+    assert.equal(detectMediaType(name), 'fdd', name);
+  }
   assert.equal(detectMediaType('EMM9.MEM'), 'emm');
   assert.equal(detectMediaType('archive.zip'), null);
 });

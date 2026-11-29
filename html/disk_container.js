@@ -1,4 +1,4 @@
-// disk_container.js - D88/2D ディスクイメージコンテナパーサ
+// disk_container.js - D88 / べた (2D・2DD・2HD) ディスクイメージコンテナパーサ
 // X millennium Web - ディスク編集ツール (コンテナ層)
 (function() {
     'use strict';
@@ -71,52 +71,367 @@
     }
 
     // ================================================================
-    // Raw2DContainer - 2D ベタフォーマット
+    // RawFloppyContainer - ヘッダーの無い「べた」のフロッピーディスク
     // ================================================================
-    // 40 cylinders × 2 heads × 16 sectors/track × 256 bytes/sector = 327,680 bytes
+    // geometry: { cylinders, heads, sectorsPerTrack, sectorSize, hd }
+    // セクタは (c, h, r) の順に並ぶ: offset = ((c * heads + h) * spt + (r - 1)) * sectorSize
+    // ファイルの末尾の余り (表の大きさより後ろ) は読み書きに使わず、そのまま残す。
 
-    function Raw2DContainer(arrayBuffer) {
+    var SECTOR_SIZE_TO_N = { 128: 0, 256: 1, 512: 2, 1024: 3 };
+
+    function RawFloppyContainer(arrayBuffer, geometry) {
+        var g = geometry || RAW_GEOMETRY_X1_2D;
         this._buf = new Uint8Array(arrayBuffer);
-        if (this._buf.length < 327680) {
-            throw new Error('2D image too small: ' + this._buf.length + ' bytes');
+        this._geom = {
+            cylinders: g.cylinders,
+            heads: g.heads,
+            sectorsPerTrack: g.sectorsPerTrack,
+            sectorSize: g.sectorSize,
+            hd: g.hd ? 1 : 0
+        };
+        var need = g.cylinders * g.heads * g.sectorsPerTrack * g.sectorSize;
+        if (this._buf.length < need) {
+            throw new Error('Raw floppy image too small: ' + this._buf.length + ' bytes (need ' + need + ')');
         }
         this.name = '';
         this.protect = 0;
-        this.fdType = 0x00; // 2D
+        this.fdType = rawFdType(this._geom);
         this.isMultiDisk = false;
     }
 
-    Raw2DContainer.prototype.readSector = function(c, h, r) {
-        if (c < 0 || c >= 40 || h < 0 || h >= 2 || r < 1 || r > 16) return null;
-        var offset = (c * 32 + h * 16 + r - 1) * 256;
-        if (offset + 256 > this._buf.length) return null;
-        return this._buf.slice(offset, offset + 256);
+    RawFloppyContainer.prototype._offset = function(c, h, r) {
+        var g = this._geom;
+        if (c < 0 || c >= g.cylinders || h < 0 || h >= g.heads || r < 1 || r > g.sectorsPerTrack) return -1;
+        return ((c * g.heads + h) * g.sectorsPerTrack + (r - 1)) * g.sectorSize;
     };
 
-    Raw2DContainer.prototype.writeSector = function(c, h, r, data) {
-        if (c < 0 || c >= 40 || h < 0 || h >= 2 || r < 1 || r > 16) {
+    RawFloppyContainer.prototype.readSector = function(c, h, r) {
+        var offset = this._offset(c, h, r);
+        if (offset < 0) return null;
+        return this._buf.slice(offset, offset + this._geom.sectorSize);
+    };
+
+    RawFloppyContainer.prototype.writeSector = function(c, h, r, data) {
+        var offset = this._offset(c, h, r);
+        if (offset < 0) {
             throw new Error('Sector out of range: C=' + c + ' H=' + h + ' R=' + r);
         }
-        if (data.length !== 256) {
-            throw new Error('Sector size mismatch: expected 256, got ' + data.length);
+        if (data.length !== this._geom.sectorSize) {
+            throw new Error('Sector size mismatch: expected ' + this._geom.sectorSize + ', got ' + data.length);
         }
-        var offset = (c * 32 + h * 16 + r - 1) * 256;
         this._buf.set(data, offset);
     };
 
-    Raw2DContainer.prototype.toArrayBuffer = function() {
-        return this._buf.buffer.slice(0);
+    RawFloppyContainer.prototype.toArrayBuffer = function() {
+        return this._buf.buffer.slice(this._buf.byteOffset, this._buf.byteOffset + this._buf.byteLength);
     };
 
-    Raw2DContainer.prototype.getGeometry = function() {
+    RawFloppyContainer.prototype.getGeometry = function() {
+        var g = this._geom;
         return {
-            cylinders: 40,
-            heads: 2,
-            sectorsPerTrack: 16,
-            sectorSize: 256,
-            fdType: 0x00
+            cylinders: g.cylinders,
+            heads: g.heads,
+            sectorsPerTrack: g.sectorsPerTrack,
+            sectorSize: g.sectorSize,
+            hd: g.hd,
+            fdType: this.fdType
         };
     };
+
+    // 今までの名前 (X1 の 2D、327,680 バイト) も残す
+    function Raw2DContainer(arrayBuffer) {
+        RawFloppyContainer.call(this, arrayBuffer, RAW_GEOMETRY_X1_2D);
+    }
+    Raw2DContainer.prototype = Object.create(RawFloppyContainer.prototype);
+    Raw2DContainer.prototype.constructor = Raw2DContainer;
+
+    // D88 の disk type に合わせた値 (0x00=2D, 0x10=2DD, 0x20=2HD)
+    function rawFdType(g) {
+        if (g.hd) return 0x20;
+        return (g.cylinders > 42) ? 0x10 : 0x00;
+    }
+
+    // ================================================================
+    // べたのディスクの見分け方
+    // ================================================================
+    // 大きさの表 (BPB が無い・大きさと合わない時に使う)
+    var RAW_GEOMETRY_X1_2D = { cylinders: 40, heads: 2, sectorsPerTrack: 16, sectorSize: 256, hd: 0, label: 'X1 2D (320KB)' };
+    var RAW_FLOPPY_SIZES = [
+        RAW_GEOMETRY_X1_2D,
+        { cylinders: 40, heads: 2, sectorsPerTrack: 9,  sectorSize: 512,  hd: 0, label: '2D (360KB)' },
+        { cylinders: 80, heads: 2, sectorsPerTrack: 16, sectorSize: 256,  hd: 0, label: 'X1 2DD (640KB)' },
+        { cylinders: 80, heads: 2, sectorsPerTrack: 9,  sectorSize: 512,  hd: 0, label: '2DD (720KB)' },
+        { cylinders: 77, heads: 2, sectorsPerTrack: 26, sectorSize: 256,  hd: 1, label: 'Hu-BASIC 2HD (1MB)' },
+        { cylinders: 80, heads: 2, sectorsPerTrack: 15, sectorSize: 512,  hd: 1, label: '2HC (1.2MB)' },
+        { cylinders: 77, heads: 2, sectorsPerTrack: 8,  sectorSize: 1024, hd: 1, label: '2HD (1.23MB)' },
+        { cylinders: 80, heads: 2, sectorsPerTrack: 18, sectorSize: 512,  hd: 1, label: '2HQ (1.44MB)' }
+    ];
+    // 2HD 系かどうかの境目 (1 トラックのバイト数)。2D/2DD 系は 4,096〜4,608、2HD 系は 6,656〜9,216
+    var HD_TRACK_BYTES = 6656;
+    // 受け付けるべたの拡張子 (D88 は d88/88d)
+    var FDD_EXTENSIONS = ['d88', '88d', '2d', 'dsk', '2dd', '2hd', 'hdm', 'img'];
+
+    function geometryBytes(g) {
+        return g.cylinders * g.heads * g.sectorsPerTrack * g.sectorSize;
+    }
+
+    function trackBytes(g) {
+        return g.sectorsPerTrack * g.sectorSize;
+    }
+
+    function formatSize(n) {
+        return n.toLocaleString('en-US');
+    }
+
+    function knownSizesText() {
+        return RAW_FLOPPY_SIZES.map(function(g) {
+            return formatSize(geometryBytes(g)) + ' (' + g.label + ')';
+        }).join(', ');
+    }
+
+    function findTableGeometry(size) {
+        for (var i = 0; i < RAW_FLOPPY_SIZES.length; i++) {
+            if (geometryBytes(RAW_FLOPPY_SIZES[i]) === size) return RAW_FLOPPY_SIZES[i];
+        }
+        return null;
+    }
+
+    // D88 のヘッダーとして正しいか。
+    // - 大きさ (0x1C) はヘッダー以上・ファイル以下 (ヘッダーだけの空のディスクも D88)
+    // - トラックの位置は、0 か、ヘッダーの後ろでディスクの中。ヘッダーが 0x2A0 バイトの古い D88 は
+    //   トラックの表が 160 個なので、最初のトラックより前にある項目だけを見る
+    var D88_MIN_HEADER_SIZE = 0x2A0;
+    function isValidD88Header(buf, view, byteLength) {
+        if (byteLength < D88_HEADER_SIZE) return false;
+        var fdSize = view.getUint32(0x1C, true);
+        var fdType = buf[0x1B];
+        if (D88_VALID_FD_TYPES.indexOf(fdType) < 0) return false;
+        if (fdSize < D88_HEADER_SIZE || fdSize > byteLength) return false;
+        // トラックの表は、最初のトラックの位置 (いちばん小さい位置) の手前まで
+        var tableEnd = D88_HEADER_SIZE;
+        for (var t = 0; t < D88_TRACK_COUNT && 0x20 + t * 4 < tableEnd; t++) {
+            var p = view.getUint32(0x20 + t * 4, true);
+            if (p === 0) continue;
+            if (p < D88_MIN_HEADER_SIZE || p >= fdSize) return false;
+            if (p < tableEnd) tableEnd = p;
+        }
+        return true;
+    }
+
+    // D88 の印: disk type が正しく、大きさの欄がヘッダー以上で、最初に使われているトラックの位置が
+    // ヘッダーの直後 (0x2A0 か 0x2B0)。トラック 0 が空の D88 もある
+    function looksLikeD88(buf, view) {
+        if (buf.length < D88_HEADER_SIZE) return false;
+        if (D88_VALID_FD_TYPES.indexOf(buf[0x1B]) < 0) return false;
+        if (view.getUint32(0x1C, true) < D88_MIN_HEADER_SIZE) return false;
+        for (var t = 0; t < D88_TRACK_COUNT && 0x20 + t * 4 < D88_MIN_HEADER_SIZE; t++) {
+            var p = view.getUint32(0x20 + t * 4, true);
+            if (p === 0) continue;
+            return p === D88_HEADER_SIZE || p === D88_MIN_HEADER_SIZE;
+        }
+        return false;
+    }
+
+    function startsWithAscii(buf, text) {
+        if (buf.length < text.length) return false;
+        for (var i = 0; i < text.length; i++) {
+            if (buf[i] !== text.charCodeAt(i)) return false;
+        }
+        return true;
+    }
+
+    // ヘッダーの付いた別の形式 (べたではない物)
+    function detectForeignFormat(buf) {
+        if (startsWithAscii(buf, 'MV - CPC') || startsWithAscii(buf, 'EXTENDED')) {
+            return 'Amstrad CPC の DSK 形式';
+        }
+        // Apple DiskCopy 4.2: [0] 名前の長さ (1〜63), [0x52-0x53] = 0x01 0x00, 本体は 84 バイトの後ろ
+        if (buf.length > 84 && buf[0] >= 1 && buf[0] <= 63 && buf[0x52] === 0x01 && buf[0x53] === 0x00) {
+            var body = buf.length - 84;
+            if (body === 409600 || body === 819200 || body === 737280 || body === 1474560) {
+                return 'Apple DiskCopy 4.2 形式';
+            }
+        }
+        return null;
+    }
+
+    // ブートセクタの BPB から形を読む。形として正しくなければ null
+    function parseBpbGeometry(buf) {
+        if (buf.length < 0x20) return null;
+        if (buf[0] !== 0xEB && buf[0] !== 0xE9) return null;
+        var bps = buf[0x0B] | (buf[0x0C] << 8);
+        var totSec = buf[0x13] | (buf[0x14] << 8);
+        var media = buf[0x15];
+        var spt = buf[0x18] | (buf[0x19] << 8);
+        var heads = buf[0x1A] | (buf[0x1B] << 8);
+        if (bps !== 256 && bps !== 512 && bps !== 1024) return null;
+        if (spt < 1 || spt > 26) return null;
+        if (heads < 1 || heads > 2) return null;
+        if (totSec <= 0 || totSec % (spt * heads) !== 0) return null;
+        var cylinders = totSec / (spt * heads);
+        if (cylinders < 35 || cylinders > 84) return null;
+        if (media < 0xF0) return null;
+        var g = { cylinders: cylinders, heads: heads, sectorsPerTrack: spt, sectorSize: bps };
+        g.hd = (trackBytes(g) >= HD_TRACK_BYTES) ? 1 : 0;
+        g.label = 'BPB ' + cylinders + '×' + heads + '×' + spt + '×' + bps;
+        return g;
+    }
+
+    function rawResult(geometry, warnings) {
+        var g = {
+            cylinders: geometry.cylinders,
+            heads: geometry.heads,
+            sectorsPerTrack: geometry.sectorsPerTrack,
+            sectorSize: geometry.sectorSize,
+            hd: geometry.hd ? 1 : 0
+        };
+        g.n = SECTOR_SIZE_TO_N[g.sectorSize];
+        return { kind: 'raw', geometry: g, label: geometry.label, warnings: warnings };
+    }
+
+    function extOf(filename) {
+        if (!filename) return '';
+        var dotIdx = filename.lastIndexOf('.');
+        return dotIdx >= 0 ? filename.substring(dotIdx + 1).toLowerCase() : '';
+    }
+
+    // フロッピーディスクのイメージがどの形かを中身と大きさで決める。
+    // 返り値: { kind: 'd88' } | { kind: 'raw', geometry, label, warnings: [] } | { kind: 'reject', reason }
+    function classifyFloppyImage(arrayBuffer) {
+        if (!arrayBuffer || arrayBuffer.byteLength < 256) {
+            return { kind: 'reject', reason: 'ファイルが小さすぎます (' + (arrayBuffer ? arrayBuffer.byteLength : 0) + ' バイト)' };
+        }
+        var buf = new Uint8Array(arrayBuffer);
+        var view = new DataView(arrayBuffer);
+        var size = buf.length;
+
+        // 1. D88
+        if (isValidD88Header(buf, view, size)) return { kind: 'd88' };
+        // 1.5. D88 の形をしているのに正しくない (途中で切れた・壊れた D88) なら、べたとして読まない
+        if (looksLikeD88(buf, view)) {
+            var declared = view.getUint32(0x1C, true);
+            return { kind: 'reject', reason: (declared > size)
+                ? 'D88 のディスクイメージが途中で切れています (' + formatSize(size) + ' バイト。ヘッダーでは ' + formatSize(declared) + ' バイト)'
+                : 'D88 のディスクイメージのヘッダーが壊れています' };
+        }
+
+        // 2. ヘッダーの付いた別の形式
+        var foreign = detectForeignFormat(buf);
+        if (foreign) {
+            return { kind: 'reject', reason: foreign + 'のファイルです。べたのディスクイメージではないので読めません' };
+        }
+
+        // 3. BPB (余りが 1 トラック分より小さければ、表より先に効く)。
+        //    BPB が言う大きさよりファイルが短ければ、途中で切れている (表の別の形と同じ大きさでも)
+        var bpb = parseBpbGeometry(buf);
+        if (bpb && geometryBytes(bpb) > size) {
+            return { kind: 'reject', reason: 'ディスクイメージが途中で切れています (' + formatSize(size) + ' バイト。ブートセクタの BPB では ' +
+                formatSize(geometryBytes(bpb)) + ' バイト)' };
+        }
+        if (bpb) {
+            var bpbBytes = geometryBytes(bpb);
+            var tail = size - bpbBytes;
+            if (tail >= 0 && tail < trackBytes(bpb)) {
+                var warnings = [];
+                if (tail > 0) warnings.push(tailWarning(tail));
+                if (!findTableGeometry(bpbBytes)) {
+                    warnings.push('知っている大きさ (' + formatSize(bpbBytes) + ' バイト) ではありません。ブートセクタの BPB (' +
+                        bpb.cylinders + ' シリンダ×' + bpb.heads + ' 面×' + bpb.sectorsPerTrack + ' セクタ×' + bpb.sectorSize + ' バイト) に従って読みます');
+                }
+                return rawResult(bpb, warnings);
+            }
+        }
+
+        // 4. 表の大きさちょうど
+        var exact = findTableGeometry(size);
+        if (exact) return rawResult(exact, []);
+
+        // 5. 表の大きさ + 1 トラック分より小さい余り
+        for (var i = 0; i < RAW_FLOPPY_SIZES.length; i++) {
+            var g = RAW_FLOPPY_SIZES[i];
+            var extra = size - geometryBytes(g);
+            if (extra > 0 && extra < trackBytes(g)) return rawResult(g, [tailWarning(extra)]);
+        }
+
+        // 6. 断る
+        return { kind: 'reject', reason: 'この大きさ (' + formatSize(size) + ' バイト) のべたのディスクイメージは知りません。' +
+            '読める大きさ: ' + knownSizesText() };
+    }
+
+    // ライブラリに覚えておく形 ({ kind: 'd88' } か { kind: 'raw', geometry })。JSON にできる値だけ
+    function floppyFormatForLibrary(cls) {
+        if (!cls) return null;
+        if (cls.kind === 'd88') return { kind: 'd88' };
+        if (cls.kind === 'raw') {
+            var g = cls.geometry;
+            return { kind: 'raw', geometry: { cylinders: g.cylinders, heads: g.heads, sectorsPerTrack: g.sectorsPerTrack,
+                                               sectorSize: g.sectorSize, hd: g.hd ? 1 : 0 }, label: cls.label };
+        }
+        return null;
+    }
+
+    // 中身の見分け (FNV-1a 32 ビット + 大きさ)。入れ替えが済んだか (新しい中身か古い中身か) を見分けるだけに使う
+    function floppyBytesDigest(data) {
+        var buf = (data instanceof Uint8Array) ? data : new Uint8Array(data);
+        var h = 0x811c9dc5;
+        for (var i = 0; i < buf.length; i++) {
+            h ^= buf[i];
+            h = Math.imul(h, 0x01000193) >>> 0;
+        }
+        return buf.length + ':' + ('0000000' + h.toString(16)).slice(-8);
+    }
+
+    // 入れ替えの途中の形 (pending) を、今ある中身に合わせて決める。
+    // 新しい中身が入っていれば新しい形、そうでなければ前の形 (前の形も無ければ null = 中身から決める)
+    function resolvePendingFloppyFormat(arrayBuffer, stored) {
+        var pending = stored.pending;
+        if (pending && typeof pending === 'object' && pending.digest === floppyBytesDigest(arrayBuffer)) {
+            var settled = {};
+            for (var k in stored) if (k !== 'pending') settled[k] = stored[k];
+            return settled;
+        }
+        return (pending && typeof pending === 'object' && pending.previous) ? pending.previous : null;
+    }
+
+    // 入れ替えの途中の形 (pending) を、今ある中身で確かな形にする (pending でなければそのまま)。
+    // 読めない中身なら null (次は中身から決める)
+    function settleFloppyFormat(arrayBuffer, stored) {
+        if (!stored || !stored.pending) return stored || null;
+        var cls = classifyWithStoredFormat(arrayBuffer, stored);
+        return (cls && cls.kind !== 'reject') ? floppyFormatForLibrary(cls) : null;
+    }
+
+    // ライブラリに覚えておいた形で読む (中身から決め直さない。ゲストがブートセクタを書き換えても形は変わらない)。
+    // 覚えた形が無ければ中身から決める。返り値は classifyFloppyImage と同じ形
+    function classifyWithStoredFormat(arrayBuffer, stored) {
+        // pending: 中身の入れ替えが済んだと確かめる前の形。入れ替えが途中で止まったかもしれないので、中身で見分ける
+        if (stored && stored.pending) return classifyWithStoredFormat(arrayBuffer, resolvePendingFloppyFormat(arrayBuffer, stored));
+        if (!stored || (stored.kind !== 'd88' && stored.kind !== 'raw')) return classifyFloppyImage(arrayBuffer);
+        if (!arrayBuffer || arrayBuffer.byteLength < 256) {
+            return { kind: 'reject', reason: 'ファイルが小さすぎます (' + (arrayBuffer ? arrayBuffer.byteLength : 0) + ' バイト)' };
+        }
+        var buf = new Uint8Array(arrayBuffer);
+        var view = new DataView(arrayBuffer);
+        if (stored.kind === 'd88') {
+            if (isValidD88Header(buf, view, buf.length)) return { kind: 'd88' };
+            return { kind: 'reject', reason: 'D88 として登録したディスクイメージが、D88 として読めなくなっています' };
+        }
+        var g = stored.geometry || {};
+        var n = SECTOR_SIZE_TO_N[g.sectorSize];
+        var valid = n !== undefined && g.cylinders >= 1 && g.cylinders <= 84 && (g.heads === 1 || g.heads === 2) &&
+            g.sectorsPerTrack >= 1 && g.sectorsPerTrack <= 26;
+        if (!valid) return classifyFloppyImage(arrayBuffer);
+        var extra = buf.length - geometryBytes(g);
+        if (extra < 0 || extra >= trackBytes(g)) {
+            return { kind: 'reject', reason: 'ディスクイメージの大きさが、登録した時の形 (' + formatSize(geometryBytes(g)) + ' バイト) と合いません' };
+        }
+        return rawResult({ cylinders: g.cylinders, heads: g.heads, sectorsPerTrack: g.sectorsPerTrack, sectorSize: g.sectorSize,
+                           hd: g.hd ? 1 : 0, label: stored.label || 'raw' }, []);
+    }
+
+    function tailWarning(bytes) {
+        return '末尾に ' + formatSize(bytes) + ' バイトの余分があります。読み書きには使いません (ファイルには残します)';
+    }
 
     // ================================================================
     // D88Container - D88 ディスクイメージ
@@ -431,61 +746,88 @@
     // コンテナ自動検出 (内容優先、拡張子補助)
     // ================================================================
     // entryType: ライブラリの entry.type ('fdd', 'hdd', 'emm') — 省略可
-    function openContainer(arrayBuffer, filename, entryType) {
+    // storedFloppy: ライブラリに覚えておいた形 (floppyFormatForLibrary の値)。省略時は中身から決める
+    function openContainer(arrayBuffer, filename, entryType, storedFloppy) {
         if (!arrayBuffer || arrayBuffer.byteLength < 256) return null;
 
-        var buf = new Uint8Array(arrayBuffer);
-        var view = new DataView(arrayBuffer);
-        var ext = '';
-        if (filename) {
-            var dotIdx = filename.lastIndexOf('.');
-            if (dotIdx >= 0) ext = filename.substring(dotIdx + 1).toLowerCase();
-        }
+        var ext = extOf(filename);
 
         // 0. entryType による最優先判定 (HDD/EMM)
         if (entryType === 'hdd' || entryType === 'emm') {
             try { return new RawHddContainer(arrayBuffer, entryType); } catch(e) { return null; }
         }
 
-        // 1. D88 ヘッダ妥当性チェック (内容ベース)
-        if (arrayBuffer.byteLength >= D88_HEADER_SIZE) {
-            var fdSize = view.getUint32(0x1C, true);
-            var fdType = buf[0x1B];
-            var trackPtr0 = view.getUint32(0x20, true);
-
-            var isValidD88 =
-                fdSize > D88_HEADER_SIZE &&
-                fdSize <= arrayBuffer.byteLength &&
-                D88_VALID_FD_TYPES.indexOf(fdType) >= 0 &&
-                (trackPtr0 === 0 || trackPtr0 >= D88_HEADER_SIZE);
-
-            if (isValidD88) {
-                return new D88Container(arrayBuffer, 0);
-            }
-        }
-
-        // 2. 2D 判定: サイズが 327,680 bytes ちょうど
-        if (arrayBuffer.byteLength === 327680) {
-            return new Raw2DContainer(arrayBuffer);
-        }
-
-        // 3. 拡張子フォールバック
-        if (ext === 'd88' || ext === '88d') {
-            try { return new D88Container(arrayBuffer, 0); } catch(e) {}
-        }
-        if (ext === '2d') {
-            try { return new Raw2DContainer(arrayBuffer); } catch(e) {}
-        }
-
-        // 3.5. HDD/EMM 拡張子フォールバック
+        // 0.5. HDD/EMM の拡張子 (フロッピーの大きさの表と取り違えないよう先に見る)
         if (ext === 'hdd' || ext === 'hd') {
-            try { return new RawHddContainer(arrayBuffer, 'hdd'); } catch(e) {}
+            try { return new RawHddContainer(arrayBuffer, 'hdd'); } catch(e) { return null; }
         }
         if (ext === 'mem') {
-            try { return new RawHddContainer(arrayBuffer, 'emm'); } catch(e) {}
+            try { return new RawHddContainer(arrayBuffer, 'emm'); } catch(e) { return null; }
         }
 
+        // 1. フロッピー: 中身と大きさで形を決める (D88 / べた)
+        var cls = classifyWithStoredFormat(arrayBuffer, storedFloppy);
+        if (cls.kind === 'd88') {
+            return new D88Container(arrayBuffer, 0);
+        }
+        if (cls.kind === 'raw') {
+            return new RawFloppyContainer(arrayBuffer, cls.geometry);
+        }
+        // 断られた物は、拡張子が .d88 でも開かない (ドライブに入れる時と同じ決め事)
+
         return null; // 不明コンテナ
+    }
+
+    // ================================================================
+    // エミュレーターのドライブにフロッピーを入れる
+    // ================================================================
+    var floppyMountSerial = 0;
+    // insertFloppyImage が作るパスか (/fdd<n>-<連番>.d88 / .2d)。取り出して書き戻した後に消してよい
+    function isFloppyMountPath(path) {
+        return /^\/fdd\d-\d+\.(d88|2d)$/.test(path || '');
+    }
+    // ランプの色 ('2d' / '2hd')
+    function floppyLampType(bytes, cls) {
+        if (cls && cls.kind === 'raw') return cls.geometry.hd ? '2hd' : '2d';
+        var arr = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+        return (arr.length > 0x1C && arr[0x1B] === 0x20) ? '2hd' : '2d';
+    }
+
+    // 前提: このドライブの前のディスクは、取り出し (C の写しを VFS に書き戻す) → 保存領域への
+    // 書き戻し → スロットを空にする、まで済んでいること。
+    // 成功: { vfsPath, fddType, classification } を返す。失敗: ドライブを空にして Error を投げる。
+    // storedFloppy: ライブラリに覚えておいた形 (省略時は中身から決める)
+    function insertFloppyImage(module, driveIndex, bytes, displayName, storedFloppy) {
+        if (!module || !module.FS || !module._js_eject_disk || !module.ccall) {
+            throw new Error('エミュレーターの準備ができていません');
+        }
+        var arr = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+        var buffer = arr.buffer.slice(arr.byteOffset, arr.byteOffset + arr.byteLength);
+        var cls = classifyWithStoredFormat(buffer, storedFloppy);
+        var name = displayName || 'disk';
+        if (cls.kind === 'reject') {
+            throw new Error(name + ': ' + cls.reason);
+        }
+        // 入れるたびに別のパス: 前のディスクのファイルは、書き戻しが済むまで VFS に残る
+        var vfsPath = '/fdd' + driveIndex + '-' + (++floppyMountSerial) + (cls.kind === 'd88' ? '.d88' : '.2d');
+        // 決め事が破れた時の守り: 前のディスクの写しが、これから書くファイルへ書き戻されないように
+        module._js_eject_disk(driveIndex);
+        module.FS.writeFile(vfsPath, arr);
+        var rc;
+        if (cls.kind === 'd88') {
+            rc = module.ccall('js_insert_disk', 'number', ['string', 'number'], [vfsPath, driveIndex]);
+        } else {
+            var g = cls.geometry;
+            rc = module.ccall('js_insert_raw_disk', 'number',
+                ['string', 'number', 'number', 'number', 'number', 'number', 'number'],
+                [vfsPath, driveIndex, g.cylinders, g.heads, g.sectorsPerTrack, g.n, g.hd]);
+        }
+        if (rc !== 0) {
+            module._js_eject_disk(driveIndex);
+            throw new Error(name + ': ディスクイメージをドライブに入れられませんでした');
+        }
+        return { vfsPath: vfsPath, fddType: floppyLampType(arr, cls), classification: cls,
+                 floppy: floppyFormatForLibrary(cls) };
     }
 
     // ================================================================
@@ -494,8 +836,22 @@
     window.XmilDiskContainer = {
         D88Container: D88Container,
         Raw2DContainer: Raw2DContainer,
+        RawFloppyContainer: RawFloppyContainer,
         RawHddContainer: RawHddContainer,
         openContainer: openContainer,
+        classifyFloppyImage: classifyFloppyImage,
+        classifyWithStoredFormat: classifyWithStoredFormat,
+        floppyFormatForLibrary: floppyFormatForLibrary,
+        floppyBytesDigest: floppyBytesDigest,
+        settleFloppyFormat: settleFloppyFormat,
+        insertFloppyImage: insertFloppyImage,
+        isFloppyMountPath: isFloppyMountPath,
+        floppyLampType: floppyLampType,
+        FDD_EXTENSIONS: FDD_EXTENSIONS.slice(),
+        RAW_FLOPPY_SIZES: RAW_FLOPPY_SIZES.map(function(g) {
+            return { cylinders: g.cylinders, heads: g.heads, sectorsPerTrack: g.sectorsPerTrack,
+                     sectorSize: g.sectorSize, hd: g.hd, label: g.label, bytes: geometryBytes(g) };
+        }),
         decodeSJIS: decodeSJIS
     };
 

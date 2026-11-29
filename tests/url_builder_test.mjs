@@ -7,6 +7,19 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 
 const projectRoot = fileURLToPath(new URL('..', import.meta.url));
+
+// The smallest readable D88 (one 256-byte sector). The library refuses images it cannot read,
+// so tests that only need distinct bytes put a marker into the disk name.
+function minimalD88(marker = 0) {
+  const bytes = new Uint8Array(0x2b0 + 16 + 256);
+  bytes[0] = marker;
+  const view = new DataView(bytes.buffer);
+  view.setUint32(0x1c, bytes.length, true);
+  view.setUint32(0x20, 0x2b0, true);
+  bytes.set([0, 0, 1, 1, 1, 0], 0x2b0);
+  view.setUint16(0x2b0 + 14, 256, true);
+  return Array.from(bytes);
+}
 const distDir = join(projectRoot, 'dist');
 const htmlDir = join(projectRoot, 'html');
 const hasBuiltApp = existsSync(join(distDir, 'xmillennium.html'))
@@ -190,7 +203,7 @@ test('URL MODEL is temporary across first boot, settings saves, reset, and norma
     status: 200,
     contentType: 'application/octet-stream',
     headers: { 'X-Disk-Filename': encodeURIComponent('MODELTEST.D88') },
-    body: Buffer.from([1, 2, 3, 4]),
+    body: Buffer.from(minimalD88(1)),
   }));
   await page.goto(launchUrl);
   await page.waitForFunction(() => window.Module?._js_get_rom_type?.() === 3, null, { timeout: 30_000 });
@@ -271,9 +284,9 @@ test('media URL starts clean, preserves mount state and fragment, and recreates 
   assert.equal(first.noticeAriaLabel, `External Session。${noticeDetail}`);
   assert.ok(first.noticeWidth < first.mainContentWidth / 2);
 
-  const manual = await page.evaluate(async (mountState) => {
+  const manual = await page.evaluate(async ({ mountState, disk }) => {
     const entry = await window.XmilLibrary.addToLibrary(new File([
-      new Uint8Array(0x2b0),
+      new Uint8Array(disk),
     ], 'MANUAL.D88', { type: 'application/octet-stream' }));
     await window.XmilCore.mountFromLibrary(entry.key, 'drive0');
     const mounted = window.XmilCore.getSlotState().drive0;
@@ -285,7 +298,7 @@ test('media URL starts clean, preserves mount state and fragment, and recreates 
       unchangedAfterMount,
       unchangedAfterEject: localStorage.getItem('xmil_mount_state') === mountState,
     };
-  }, savedMountState);
+  }, { mountState: savedMountState, disk: minimalD88() });
   assert.equal(manual.mounted, manual.key);
   assert.equal(manual.unchangedAfterMount, true);
   assert.equal(manual.unchangedAfterEject, true);
@@ -352,7 +365,7 @@ test('Relay-derived HTML-like filenames remain text in the real library DOM', { 
       'Cache-Control': 'private, no-store',
       'X-Disk-Filename': encodeURIComponent('<img src=x onerror=alert(1)>.D88'),
     },
-    body: Buffer.from([0, 1, 2, 3]),
+    body: Buffer.from(minimalD88()),
   }));
 
   await page.goto(launchUrl);
@@ -366,16 +379,298 @@ test('Relay-derived HTML-like filenames remain text in the real library DOM', { 
   assert.equal(await page.locator('.lib-file-name').textContent(), '_img src=x onerror=alert(1)_.D88');
 });
 
+test('floppy mounts into one drive run one at a time', { skip: !hasBuiltApp }, async () => {
+  await page.goto(`${baseUrl}/xmillennium.html`);
+  // The core attaches the emulator only after start-up finishes (the main content is shown then)
+  await page.waitForFunction(() => window.Module?._js_insert_raw_disk && window.XmilCore
+    && !document.getElementById('main-content').classList.contains('hidden'), null, { timeout: 30_000 });
+  const result = await page.evaluate(async () => {
+    const a = new Uint8Array(327680).fill(0x11);
+    const b = new Uint8Array(327680).fill(0x22);
+    const keyA = (await window.XmilLibrary.addToLibrary(new File([a], 'A.2D'))).key;
+    const keyB = (await window.XmilLibrary.addToLibrary(new File([b], 'B.2D'))).key;
+    const log = [];
+    const originalRead = window.XmilStorage.read;
+    window.XmilStorage.read = async function(key) {
+      log.push('read ' + key);
+      const value = await originalRead.call(this, key);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      return value;
+    };
+    const originalInsert = window.XmilDiskContainer.insertFloppyImage;
+    window.XmilDiskContainer.insertFloppyImage = function(module, drive, bytes, name, stored) {
+      log.push('insert ' + name);
+      return originalInsert.call(this, module, drive, bytes, name, stored);
+    };
+    try {
+      const results = await Promise.all([
+        window.XmilCore.mountFromLibrary(keyA, 'drive1'),
+        window.XmilCore.mountFromLibrary(keyB, 'drive1'),
+      ]);
+      const mounted = window.Module.FS.readFile(window.XmilCore.getSlotVfsPath().drive1);
+      return {
+        results, log, keyA, keyB,
+        slot: window.XmilCore.getSlotState().drive1,
+        mountedFirstByte: mounted[0],
+        storedA: Array.from(new Uint8Array(await originalRead.call(window.XmilStorage, keyA)).slice(0, 2)),
+        floppy: window.XmilCore.getLibrary().find((e) => e.key === keyA).floppy,
+      };
+    } finally {
+      window.XmilStorage.read = originalRead;
+      window.XmilDiskContainer.insertFloppyImage = originalInsert;
+      await window.XmilCore.ejectSlot('drive1');
+      localStorage.clear();
+    }
+  });
+  assert.deepEqual(result.results, [true, true]);
+  assert.deepEqual(result.log, ['read ' + result.keyA, 'insert A.2D', 'read ' + result.keyB, 'insert B.2D']);
+  assert.equal(result.slot, result.keyB);
+  assert.equal(result.mountedFirstByte, 0x22);
+  assert.deepEqual(result.storedA, [0x11, 0x11]);
+  assert.equal(result.floppy.kind, 'raw');
+  assert.equal(result.floppy.geometry.sectorsPerTrack, 16);
+});
+
+test('replacing a floppy keeps writes made while a write-back was already running', { skip: !hasBuiltApp }, async () => {
+  await page.goto(`${baseUrl}/xmillennium.html`);
+  await page.waitForFunction(() => window.Module?._js_insert_raw_disk && window.XmilCore
+    && !document.getElementById('main-content').classList.contains('hidden'), null, { timeout: 30_000 });
+  const result = await page.evaluate(async () => {
+    const keyA = (await window.XmilLibrary.addToLibrary(new File([new Uint8Array(327680)], 'A.2D'))).key;
+    const keyB = (await window.XmilLibrary.addToLibrary(new File([new Uint8Array(327680).fill(0x22)], 'B.2D'))).key;
+    await window.XmilCore.mountFromLibrary(keyA, 'drive1');
+    const pathA = window.XmilCore.getSlotVfsPath().drive1;
+    const poke = (offset, value) => {
+      const fd = window.Module.FS.open(pathA, 'r+');
+      window.Module.FS.write(fd, new Uint8Array([value]), 0, 1, offset);
+      window.Module.FS.close(fd);
+      window.XMillennium.onFddWrite(1);
+    };
+    // 1 回目の書き込み → 書き戻しを始め、最初の塊を読んだところで止める
+    poke(10, 0x41);
+    let release;
+    let firstChunkRead;
+    const gate = new Promise((resolve) => { release = resolve; });
+    const firstChunk = new Promise((resolve) => { firstChunkRead = resolve; });
+    const originalWriteStream = window.XmilStorage.writeStream;
+    window.XmilStorage.writeStream = function(key, nextChunk) {
+      let first = true;
+      return originalWriteStream.call(this, key, async () => {
+        const chunk = await nextChunk();
+        if (first) { first = false; firstChunkRead(); await gate; }
+        return chunk;
+      });
+    };
+    const inFlight = window.XmilCore.flushSlot('drive1');
+    await firstChunk;  // 書き戻しが最初の塊 (offset 10・20 を含む) を読み終えた
+    // 書き戻しが読んだ後に、同じ塊へ 2 回目の書き込み
+    poke(20, 0x42);
+    const replacing = window.XmilCore.mountFromLibrary(keyB, 'drive1');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    release();
+    await inFlight;
+    const mountedB = await replacing;
+    window.XmilStorage.writeStream = originalWriteStream;
+    const stored = new Uint8Array(await window.XmilStorage.read(keyA));
+    const out = {
+      mountedB,
+      slot: window.XmilCore.getSlotState().drive1 === keyB,
+      first: stored[10], second: stored[20],
+      oldFileRemoved: !window.Module.FS.analyzePath(pathA).exists,
+    };
+    // 入っている項目を消すと、取り出してから消える。同じ名前で入れ直すと、取り出してから中身が替わる
+    window.confirm = () => true;
+    await window.XmilLibrary.addToLibrary(new File([new Uint8Array(327680).fill(0x33)], 'B.2D'));
+    out.replaceEjected = window.XmilCore.getSlotState().drive1 === null;
+    out.replacedFirst = new Uint8Array(await window.XmilStorage.read(keyB))[0];
+    // 項目の保存に失敗したら、中身も替えない (中身と形を一緒に替える)
+    const originalSetItem = Storage.prototype.setItem;
+    Storage.prototype.setItem = function(name, value) {
+      if (name === 'xmil_library') throw new DOMException('quota', 'QuotaExceededError');
+      return originalSetItem.call(this, name, value);
+    };
+    try {
+      out.failedReplace = await window.XmilLibrary.addToLibrary(new File([new Uint8Array(327680).fill(0x44)], 'B.2D'));
+    } finally {
+      Storage.prototype.setItem = originalSetItem;
+    }
+    out.bytesKept = new Uint8Array(await window.XmilStorage.read(keyB))[0];
+    await window.XmilCore.mountFromLibrary(keyB, 'drive1');
+    await window.XmilLibrary.deleteFromLibrary(keyB);
+    out.deleteEjected = window.XmilCore.getSlotState().drive1 === null;
+    out.deleted = !window.XmilCore.getLibrary().some((e) => e.key === keyB);
+    localStorage.clear();
+    return out;
+  });
+  assert.deepEqual(result, {
+    mountedB: true, slot: true, first: 0x41, second: 0x42, oldFileRemoved: true,
+    replaceEjected: true, replacedFirst: 0x33, failedReplace: null, bytesKept: 0x33,
+    deleteEjected: true, deleted: true,
+  });
+});
+
+test('a failed floppy replace restores only its own library entry', { skip: !hasBuiltApp }, async () => {
+  await page.goto(`${baseUrl}/xmillennium.html`);
+  await page.waitForFunction(() => window.Module?._js_insert_raw_disk && window.XmilCore
+    && !document.getElementById('main-content').classList.contains('hidden'), null, { timeout: 30_000 });
+  const result = await page.evaluate(async () => {
+    window.confirm = () => true;
+    const keyA = (await window.XmilLibrary.addToLibrary(new File([new Uint8Array(327680).fill(0x11)], 'A.2D'))).key;
+    const before = window.XmilCore.getLibrary().find((e) => e.key === keyA);
+    const keyB = (await window.XmilLibrary.addToLibrary(new File([new Uint8Array(327680).fill(0x22)], 'B.2D'))).key;
+    // B を入れる操作を、中身を読むところで止めておく (後の追加は、その後ろで待つ)
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    const originalRead = window.XmilStorage.read;
+    window.XmilStorage.read = async function(key) {
+      await gate;
+      return originalRead.call(this, key);
+    };
+    const originalWrite = window.XmilStorage.write;
+    window.XmilStorage.write = async function(key, data) {
+      if (key === keyA) throw new Error('write failed');
+      return originalWrite.call(this, key, data);
+    };
+    try {
+      const mounting = window.XmilCore.mountFromLibrary(keyB, 'drive1');
+      const addingC = window.XmilLibrary.addToLibrary(new File([new Uint8Array(327680).fill(0x33)], 'C.2D'));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      const replacingA = window.XmilLibrary.addToLibrary(new File([new Uint8Array(327680).fill(0x44)], 'A.2D'));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      release();
+      const [mounted, c, failed] = await Promise.all([mounting, addingC, replacingA]);
+      const library = window.XmilCore.getLibrary();
+      return {
+        mounted,
+        cAdded: !!c,
+        failed,
+        hasC: library.some((e) => e.key === c?.key),
+        aRestored: JSON.stringify(library.find((e) => e.key === keyA)) === JSON.stringify(before),
+        aOrder: library.findIndex((e) => e.key === keyA),
+        aBytes: new Uint8Array(await originalRead.call(window.XmilStorage, keyA))[0],
+      };
+    } finally {
+      window.XmilStorage.read = originalRead;
+      window.XmilStorage.write = originalWrite;
+      await window.XmilCore.ejectSlot('drive1');
+      localStorage.clear();
+    }
+  });
+  assert.deepEqual(result, {
+    mounted: true, cAdded: true, failed: null, hasC: true, aRestored: true, aOrder: 0, aBytes: 0x11,
+  });
+});
+
+const FLOPPY_8X512_SETUP = `
+  window.makeBpb8x512 = () => {
+    const old = new Uint8Array(655360);
+    const v = new DataView(old.buffer);
+    old.set([0xEB, 0xFE, 0x90], 0);
+    v.setUint16(0x0B, 512, true); old[0x0D] = 2; v.setUint16(0x0E, 1, true); old[0x10] = 2;
+    v.setUint16(0x11, 112, true); v.setUint16(0x13, 1280, true); old[0x15] = 0xFB;
+    v.setUint16(0x16, 2, true); v.setUint16(0x18, 8, true); v.setUint16(0x1A, 2, true);
+    old.set([0xFB, 0xFF, 0xFF], 512); old.set([0xFB, 0xFF, 0xFF], 1536);
+    return old;
+  };
+`;
+
+async function waitForEmulator() {
+  await page.waitForFunction(() => window.Module?._js_insert_raw_disk && window.XmilCore
+    && !document.getElementById('main-content').classList.contains('hidden'), null, { timeout: 30_000 });
+  await page.evaluate(FLOPPY_8X512_SETUP);
+}
+
+// 同じ名前のディスクへの入れ替えを始め、中身を書き終える前に止める (形が pending になるまで待つ)
+async function startCutOffReplace(key, fill) {
+  return page.evaluate(async ({ key, fill }) => {
+    window.confirm = () => true;
+    const before = JSON.stringify(window.XmilCore.getLibrary().find((e) => e.key === key).floppy);
+    window.XmilStorage.write = () => new Promise(() => {});
+    window.XmilLibrary.addToLibrary(new File([new Uint8Array(655360).fill(fill)], 'A.IMG'));
+    for (let i = 0; i < 100; i++) {
+      const entry = window.XmilCore.getLibrary().find((e) => e.key === key);
+      if (entry?.floppy?.pending && JSON.stringify(entry.floppy) !== before) {
+        return entry.floppy.geometry.sectorsPerTrack;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    return null;
+  }, { key, fill });
+}
+
+test('floppy replaces cut off before their bytes are written keep the format of the stored bytes', { skip: !hasBuiltApp }, async () => {
+  await page.goto(`${baseUrl}/xmillennium.html`);
+  await waitForEmulator();
+  // 元は BPB が 80×2×8×512 と言う 655,360 バイト。ゲストがブートセクタを消して書き戻した (中身から決めると 16×256)
+  const key = await page.evaluate(async () => {
+    window.confirm = () => true;
+    const old = window.makeBpb8x512();
+    const key = (await window.XmilLibrary.addToLibrary(new File([old], 'A.IMG'))).key;
+    old.fill(0, 0, 512);
+    await window.XmilStorage.write(key, old.buffer);
+    return key;
+  });
+  // BPB の無い同じ大きさのディスクへの入れ替えが、2 回続けて途中で止まる (間にマウントしない)
+  for (const fill of [0x5a, 0x6b]) {
+    assert.equal(await startCutOffReplace(key, fill), 16);
+    await page.reload();
+    await waitForEmulator();
+  }
+  const result = await page.evaluate(async (key) => {
+    const mounted = await window.XmilCore.mountFromLibrary(key, 'drive1');
+    const entry = window.XmilCore.getLibrary().find((e) => e.key === key);
+    const out = { mounted, pending: !!entry.floppy.pending, spt: entry.floppy.geometry.sectorsPerTrack,
+                  sectorSize: entry.floppy.geometry.sectorSize };
+    await window.XmilCore.ejectSlot('drive1');
+    localStorage.clear();
+    return out;
+  }, key);
+  assert.deepEqual(result, { mounted: true, pending: false, spt: 8, sectorSize: 512 });
+});
+
+test('the disk editor settles a pending floppy format before the bytes change', { skip: !hasBuiltApp }, async () => {
+  await page.goto(`${baseUrl}/xmillennium.html`);
+  await waitForEmulator();
+  const result = await page.evaluate(async () => {
+    window.confirm = () => true;
+    window.alert = () => {};
+    const old = window.makeBpb8x512();
+    const key = (await window.XmilLibrary.addToLibrary(new File([old], 'A.IMG'))).key;
+    const previous = window.XmilCore.getLibrary().find((e) => e.key === key).floppy;
+    // 新しい中身 (BPB 無し、16×256) は書き終えたが、形は pending のまま残った
+    const next = new Uint8Array(655360);
+    await window.XmilLibrary.addToLibrary(new File([next], 'A.IMG'));
+    const lib = window.XmilCore.getLibrary();
+    const entry = lib.find((e) => e.key === key);
+    entry.floppy = { ...entry.floppy, pending: { digest: window.XmilDiskContainer.floppyBytesDigest(next), previous } };
+    window.XmilCore.saveLibrary(lib);
+    // エディタで開く → 形が確かなものになる。その後で中身を書き換えても、形は変わらない
+    await window.XmilDiskEditor.openEditor(key);
+    const settled = window.XmilCore.getLibrary().find((e) => e.key === key).floppy;
+    const edited = next.slice();
+    edited[1000] = 0x77;
+    await window.XmilStorage.write(key, edited.buffer);
+    const mounted = await window.XmilCore.mountFromLibrary(key, 'drive1');
+    const after = window.XmilCore.getLibrary().find((e) => e.key === key).floppy;
+    await window.XmilCore.ejectSlot('drive1');
+    localStorage.clear();
+    return { settledPending: !!settled.pending, settledSpt: settled.geometry.sectorsPerTrack, mounted,
+             afterSpt: after.geometry.sectorsPerTrack, afterSize: after.geometry.sectorSize };
+  });
+  assert.deepEqual(result, { settledPending: false, settledSpt: 16, mounted: true, afterSpt: 16, afterSize: 256 });
+});
+
 test('remote same-name import preserves normal OPFS bytes in a separate external namespace', { skip: !hasBuiltApp }, async () => {
   await page.goto(`${baseUrl}/xmillennium.html`);
-  const original = await page.evaluate(async () => {
+  const originalDisk = minimalD88(9);
+  const original = await page.evaluate(async (disk) => {
     const entry = await window.XmilLibrary.addToLibrary(
-      new File([new Uint8Array([9, 8, 7, 6])], 'GAME.D88', { type: 'application/octet-stream' }),
+      new File([new Uint8Array(disk)], 'GAME.D88', { type: 'application/octet-stream' }),
     );
     return { key: entry.key, launchUrl: window.XmilRemoteMedia.buildLaunchUrl(location.href, [
       { url: 'https://drive.google.com/file/d/AbCdEf1234567890/view', slot: null },
     ]) };
-  });
+  }, originalDisk);
 
   const unexpectedDialog = (dialog) => {
     throw new Error(`remote import unexpectedly opened a confirmation dialog: ${dialog.message()}`);
@@ -385,7 +680,7 @@ test('remote same-name import preserves normal OPFS bytes in a separate external
     status: 200,
     contentType: 'application/octet-stream',
     headers: { 'X-Disk-Filename': encodeURIComponent('GAME.D88') },
-    body: Buffer.from([1, 2, 3, 4]),
+    body: Buffer.from(minimalD88(1)),
   }));
   await page.goto(original.launchUrl);
   await page.waitForFunction(() => {
@@ -401,7 +696,7 @@ test('remote same-name import preserves normal OPFS bytes in a separate external
       sourceId: entry.externalSource?.sourceId || null,
     })),
   }), original.key);
-  assert.deepEqual(evidence.originalBytes, [9, 8, 7, 6]);
+  assert.deepEqual(evidence.originalBytes, originalDisk);
   assert.equal(evidence.entries.filter((entry) => entry.name === 'GAME.D88').length, 2);
   assert.ok(evidence.entries.some((entry) => entry.key === original.key && entry.originKind === null));
   assert.ok(evidence.entries.some((entry) => entry.key.startsWith('remote_') && entry.originKind === 'external'));

@@ -1783,7 +1783,8 @@ window.__X1PEN_MODE = true;
                 preview = projectApi.inspect(
                     mountedProjectSelection.bytes,
                     mountedProjectSelection.entry.name,
-                    runMode
+                    runMode,
+                    mountedProjectSelection.entry.floppy
                 );
             } catch(e) {
                 elStatus.textContent = e.message;
@@ -1836,6 +1837,7 @@ window.__X1PEN_MODE = true;
                 var relocationFiles = await collectRelocationDiskFiles(runtime.relocAddrs);
                 projectFiles = projectFiles.concat(relocationFiles);
                 var prepared = projectApi.prepare(transaction.bytes, transaction.entry.name, {
+                    floppy: transaction.entry.floppy,
                     mode: runMode,
                     previousMode: transaction.entry.projectMode || null,
                     files: projectFiles
