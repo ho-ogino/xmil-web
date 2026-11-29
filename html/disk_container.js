@@ -370,11 +370,35 @@
         return null;
     }
 
+    // 中身の見分け (FNV-1a 32 ビット + 大きさ)。入れ替えが済んだか (新しい中身か古い中身か) を見分けるだけに使う
+    function floppyBytesDigest(data) {
+        var buf = (data instanceof Uint8Array) ? data : new Uint8Array(data);
+        var h = 0x811c9dc5;
+        for (var i = 0; i < buf.length; i++) {
+            h ^= buf[i];
+            h = Math.imul(h, 0x01000193) >>> 0;
+        }
+        return buf.length + ':' + ('0000000' + h.toString(16)).slice(-8);
+    }
+
+    // 入れ替えの途中の形 (pending) を、今ある中身に合わせて決める。
+    // 新しい中身が入っていれば新しい形、そうでなければ前の形 (前の形も無ければ null = 中身から決める)
+    function resolvePendingFloppyFormat(arrayBuffer, stored) {
+        var pending = stored.pending;
+        if (pending && typeof pending === 'object' && pending.digest === floppyBytesDigest(arrayBuffer)) {
+            var settled = {};
+            for (var k in stored) if (k !== 'pending') settled[k] = stored[k];
+            return settled;
+        }
+        return (pending && typeof pending === 'object' && pending.previous) ? pending.previous : null;
+    }
+
     // ライブラリに覚えておいた形で読む (中身から決め直さない。ゲストがブートセクタを書き換えても形は変わらない)。
     // 覚えた形が無ければ中身から決める。返り値は classifyFloppyImage と同じ形
     function classifyWithStoredFormat(arrayBuffer, stored) {
-        // pending: 中身の入れ替えが済んだと確かめる前の形。入れ替えが途中で止まったかもしれないので、中身から決め直す
-        if (!stored || stored.pending || (stored.kind !== 'd88' && stored.kind !== 'raw')) return classifyFloppyImage(arrayBuffer);
+        // pending: 中身の入れ替えが済んだと確かめる前の形。入れ替えが途中で止まったかもしれないので、中身で見分ける
+        if (stored && stored.pending) return classifyWithStoredFormat(arrayBuffer, resolvePendingFloppyFormat(arrayBuffer, stored));
+        if (!stored || (stored.kind !== 'd88' && stored.kind !== 'raw')) return classifyFloppyImage(arrayBuffer);
         if (!arrayBuffer || arrayBuffer.byteLength < 256) {
             return { kind: 'reject', reason: 'ファイルが小さすぎます (' + (arrayBuffer ? arrayBuffer.byteLength : 0) + ' バイト)' };
         }
@@ -810,6 +834,7 @@
         classifyFloppyImage: classifyFloppyImage,
         classifyWithStoredFormat: classifyWithStoredFormat,
         floppyFormatForLibrary: floppyFormatForLibrary,
+        floppyBytesDigest: floppyBytesDigest,
         insertFloppyImage: insertFloppyImage,
         isFloppyMountPath: isFloppyMountPath,
         floppyLampType: floppyLampType,

@@ -685,8 +685,18 @@
                 var previousEntry = (idx >= 0) ? cloneLibraryEntry(current[idx]) : null;
                 var existingFav = (idx >= 0) ? !!current[idx].favorite : false;
                 var newEntry = { key: key, name: file.name, type: type, ext: ext, size: file.size, addedAt: new Date().toISOString(), favorite: existingFav };
-                // FDD の形は、中身を書き終えるまで pending (途中でタブが閉じても、次は中身から決め直す)
-                if (floppyFormat) newEntry.floppy = (type === 'fdd') ? Object.assign({}, floppyFormat, { pending: true }) : floppyFormat;
+                // FDD の形は、中身を書き終えるまで pending。途中でタブが閉じたら、次に読む時に
+                // 中身の見分けで、新しい形か前の形かを選ぶ
+                if (floppyFormat && type === 'fdd') {
+                    var previousFloppy = (previousEntry && previousEntry.floppy) ? cloneLibraryEntry(previousEntry.floppy) : null;
+                    // 前の形も入れ替えの途中なら、その一つ前までは持たない (重ねすぎない)
+                    if (previousFloppy && previousFloppy.pending && previousFloppy.pending.previous) delete previousFloppy.pending.previous;
+                    newEntry.floppy = Object.assign({}, floppyFormat, {
+                        pending: { digest: window.XmilDiskContainer.floppyBytesDigest(data), previous: previousFloppy }
+                    });
+                } else if (floppyFormat) {
+                    newEntry.floppy = floppyFormat;
+                }
                 if (idx >= 0) current[idx] = newEntry; else current.push(newEntry);
                 if (type === 'fdd') {
                     // FDD: 中身と形 (floppy) は一緒に替える。項目の保存に失敗したら中身も書かない。

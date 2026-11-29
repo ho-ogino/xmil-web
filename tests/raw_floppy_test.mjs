@@ -9,7 +9,7 @@ const require = createRequire(import.meta.url);
 require('../html/disk_container.js');
 require('../html/disk_fs.js');
 
-const { classifyFloppyImage, classifyWithStoredFormat, floppyFormatForLibrary, openContainer, insertFloppyImage,
+const { classifyFloppyImage, classifyWithStoredFormat, floppyFormatForLibrary, floppyBytesDigest, openContainer, insertFloppyImage,
   RawFloppyContainer, FDD_EXTENSIONS } = globalThis.XmilDiskContainer;
 
 // ---------------------------------------------------------------------------
@@ -276,12 +276,33 @@ test('the stored library format wins over the current boot sector', () => {
   assert.equal(classifyWithStoredFormat(new ArrayBuffer(327680), { kind: 'd88' }).kind, 'reject');
   // 覚えた形が無ければ中身から
   assert.equal(classifyWithStoredFormat(new ArrayBuffer(327680), null).kind, 'raw');
-  // 中身の入れ替えが済んだと確かめる前の形 (pending) は使わず、中身から決め直す
-  const pending = { ...stored, pending: true };
-  assert.deepEqual(geometryOf(classifyWithStoredFormat(buf(bytes), pending)), [80, 2, 16, 256, 0]);
-  const pendingInserted = insertFloppyImage(fakeModule(), 0, bytes, 'X.IMG', pending);
-  assert.equal(pendingInserted.floppy.pending, undefined);
-  assert.equal(pendingInserted.floppy.geometry.sectorsPerTrack, 16);
+});
+
+test('a pending library format follows the bytes that are actually stored', () => {
+  // 前の形: 80×2×8×512 (ゲストがブートセクタを消したので、中身から決めると 16×256 になる)
+  const oldBytes = bpbImage({ bps: 512, spc: 2, totSec: 1280, media: 0xFB, fatSz: 2, spt: 8, heads: 2 }, 655360);
+  const previous = floppyFormatForLibrary(classifyFloppyImage(buf(oldBytes)));
+  oldBytes.fill(0, 0, 512);
+  // 新しい中身: BPB の無い 655,360 バイト (X1 の 256 バイト×16)
+  const newBytes = new Uint8Array(655360).fill(0x5a);
+  const next = floppyFormatForLibrary(classifyFloppyImage(buf(newBytes)));
+  assert.deepEqual(next.geometry, { cylinders: 80, heads: 2, sectorsPerTrack: 16, sectorSize: 256, hd: 0 });
+  const pending = { ...next, pending: { digest: floppyBytesDigest(newBytes), previous } };
+  assert.deepEqual(JSON.parse(JSON.stringify(pending)), pending);
+
+  // 新しい中身が入っていれば新しい形
+  assert.deepEqual(geometryOf(classifyWithStoredFormat(buf(newBytes), pending)), [80, 2, 16, 256, 0]);
+  // 入れ替えが途中で止まって古い中身のままなら、前に覚えた形 (中身から決め直さない)
+  assert.deepEqual(geometryOf(classifyWithStoredFormat(buf(oldBytes), pending)), [80, 2, 8, 512, 0]);
+  const inserted = insertFloppyImage(fakeModule(), 0, oldBytes, 'X.IMG', pending);
+  assert.equal(inserted.floppy.pending, undefined);
+  assert.deepEqual(inserted.floppy.geometry, previous.geometry);
+  // 前の形が無い (新しく足した項目) なら中身から
+  const fresh = { ...next, pending: { digest: floppyBytesDigest(newBytes), previous: null } };
+  assert.deepEqual(geometryOf(classifyWithStoredFormat(buf(oldBytes), fresh)), [80, 2, 16, 256, 0]);
+  // 見分けは中身ごとに違う
+  assert.notEqual(floppyBytesDigest(newBytes), floppyBytesDigest(oldBytes));
+  assert.equal(floppyBytesDigest(newBytes), floppyBytesDigest(newBytes.buffer));
 });
 
 test('FDD extensions cover the raw names', () => {
