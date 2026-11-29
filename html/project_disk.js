@@ -35,9 +35,10 @@
         fail('PROJECT_DISK_INVALID_BYTES', 'プロジェクトディスクのデータはArrayBufferまたはTypedArrayで指定してください');
     }
 
-    function openValidated(arrayBuffer, filename) {
+    // floppy: ライブラリに覚えておいた形 (省略時は中身から決める)
+    function openValidated(arrayBuffer, filename, floppy) {
         var bytes = cloneBytes(arrayBuffer);
-        var container = window.XmilDiskContainer.openContainer(bytes, filename || 'project.d88', 'fdd');
+        var container = window.XmilDiskContainer.openContainer(bytes, filename || 'project.d88', 'fdd', floppy);
         if (!container) fail('PROJECT_DISK_UNSUPPORTED_CONTAINER', 'FDD0のディスクは対応するD88またはraw 2D形式ではありません');
         if (container.isMultiDisk) fail('PROJECT_DISK_MULTI_D88', '複数ディスクを含むD88はX1Penプロジェクトディスクとして使用できません');
         if (container.protect) fail('PROJECT_DISK_WRITE_PROTECTED', '選択したディスクイメージは書き込み禁止です');
@@ -131,8 +132,8 @@
         if (existing) fs.deleteFile(existing);
     }
 
-    function inspect(arrayBuffer, filename, mode) {
-        var opened = openValidated(arrayBuffer, filename);
+    function inspect(arrayBuffer, filename, mode, floppy) {
+        var opened = openValidated(arrayBuffer, filename, floppy);
         var warnings = [];
         if (!opened.fs.findByName('LD', 'BIN')) warnings.push('LD.BINがありません。LSX-Dodgersを起動できない可能性があります');
         if (mode === 'fuzzybasic' && !opened.fs.findByName('FZBASIC', 'COM')) {
@@ -150,7 +151,7 @@
     function prepare(arrayBuffer, filename, options) {
         options = options || {};
         var mode = options.mode;
-        var opened = openValidated(arrayBuffer, filename);
+        var opened = openValidated(arrayBuffer, filename, options.floppy);
         var fs = opened.fs;
         var warnings = [];
         if (!fs.findByName('LD', 'BIN')) warnings.push('LD.BINがありません。LSX-Dodgersを起動できない可能性があります');
@@ -175,7 +176,7 @@
         replaceFile(fs, 'AUTOEXEC.BAT', autoexec.bytes);
 
         var output = opened.container.toArrayBuffer();
-        var verified = openValidated(output, filename);
+        var verified = openValidated(output, filename, options.floppy);
         var required = mode === 'lsx' ? ['PROG.COM'] : ['AUTORUN.BAS'];
         for (var r = 0; r < required.length; r++) {
             var requiredParts = splitName(required[r]);

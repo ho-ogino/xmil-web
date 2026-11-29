@@ -218,6 +218,14 @@
         return true;
     }
 
+    // D88 の印: disk type が正しく、最初のトラックの位置がヘッダーの直後 (0x2A0 か 0x2B0)
+    function looksLikeD88(buf, view) {
+        if (buf.length < 0x24) return false;
+        if (D88_VALID_FD_TYPES.indexOf(buf[0x1B]) < 0) return false;
+        var trackPtr0 = view.getUint32(0x20, true);
+        return trackPtr0 === D88_HEADER_SIZE || trackPtr0 === D88_MIN_HEADER_SIZE;
+    }
+
     function startsWithAscii(buf, text) {
         if (buf.length < text.length) return false;
         for (var i = 0; i < text.length; i++) {
@@ -293,6 +301,13 @@
 
         // 1. D88
         if (isValidD88Header(buf, view, size)) return { kind: 'd88' };
+        // 1.5. D88 の形をしているのに正しくない (途中で切れた・壊れた D88) なら、べたとして読まない
+        if (looksLikeD88(buf, view)) {
+            var declared = view.getUint32(0x1C, true);
+            return { kind: 'reject', reason: (declared > size)
+                ? 'D88 のディスクイメージが途中で切れています (' + formatSize(size) + ' バイト。ヘッダーでは ' + formatSize(declared) + ' バイト)'
+                : 'D88 のディスクイメージのヘッダーが壊れています' };
+        }
 
         // 2. ヘッダーの付いた別の形式
         var foreign = detectForeignFormat(buf);
@@ -335,6 +350,44 @@
         // 6. 断る
         return { kind: 'reject', reason: 'この大きさ (' + formatSize(size) + ' バイト) のべたのディスクイメージは知りません。' +
             '読める大きさ: ' + knownSizesText() };
+    }
+
+    // ライブラリに覚えておく形 ({ kind: 'd88' } か { kind: 'raw', geometry })。JSON にできる値だけ
+    function floppyFormatForLibrary(cls) {
+        if (!cls) return null;
+        if (cls.kind === 'd88') return { kind: 'd88' };
+        if (cls.kind === 'raw') {
+            var g = cls.geometry;
+            return { kind: 'raw', geometry: { cylinders: g.cylinders, heads: g.heads, sectorsPerTrack: g.sectorsPerTrack,
+                                               sectorSize: g.sectorSize, hd: g.hd ? 1 : 0 }, label: cls.label };
+        }
+        return null;
+    }
+
+    // ライブラリに覚えておいた形で読む (中身から決め直さない。ゲストがブートセクタを書き換えても形は変わらない)。
+    // 覚えた形が無ければ中身から決める。返り値は classifyFloppyImage と同じ形
+    function classifyWithStoredFormat(arrayBuffer, stored) {
+        if (!stored || (stored.kind !== 'd88' && stored.kind !== 'raw')) return classifyFloppyImage(arrayBuffer);
+        if (!arrayBuffer || arrayBuffer.byteLength < 256) {
+            return { kind: 'reject', reason: 'ファイルが小さすぎます (' + (arrayBuffer ? arrayBuffer.byteLength : 0) + ' バイト)' };
+        }
+        var buf = new Uint8Array(arrayBuffer);
+        var view = new DataView(arrayBuffer);
+        if (stored.kind === 'd88') {
+            if (isValidD88Header(buf, view, buf.length)) return { kind: 'd88' };
+            return { kind: 'reject', reason: 'D88 として登録したディスクイメージが、D88 として読めなくなっています' };
+        }
+        var g = stored.geometry || {};
+        var n = SECTOR_SIZE_TO_N[g.sectorSize];
+        var valid = n !== undefined && g.cylinders >= 1 && g.cylinders <= 84 && (g.heads === 1 || g.heads === 2) &&
+            g.sectorsPerTrack >= 1 && g.sectorsPerTrack <= 26;
+        if (!valid) return classifyFloppyImage(arrayBuffer);
+        var extra = buf.length - geometryBytes(g);
+        if (extra < 0 || extra >= trackBytes(g)) {
+            return { kind: 'reject', reason: 'ディスクイメージの大きさが、登録した時の形 (' + formatSize(geometryBytes(g)) + ' バイト) と合いません' };
+        }
+        return rawResult({ cylinders: g.cylinders, heads: g.heads, sectorsPerTrack: g.sectorsPerTrack, sectorSize: g.sectorSize,
+                           hd: g.hd ? 1 : 0, label: stored.label || 'raw' }, []);
     }
 
     function tailWarning(bytes) {
@@ -654,7 +707,8 @@
     // コンテナ自動検出 (内容優先、拡張子補助)
     // ================================================================
     // entryType: ライブラリの entry.type ('fdd', 'hdd', 'emm') — 省略可
-    function openContainer(arrayBuffer, filename, entryType) {
+    // storedFloppy: ライブラリに覚えておいた形 (floppyFormatForLibrary の値)。省略時は中身から決める
+    function openContainer(arrayBuffer, filename, entryType, storedFloppy) {
         if (!arrayBuffer || arrayBuffer.byteLength < 256) return null;
 
         var ext = extOf(filename);
@@ -673,7 +727,7 @@
         }
 
         // 1. フロッピー: 中身と大きさで形を決める (D88 / べた)
-        var cls = classifyFloppyImage(arrayBuffer);
+        var cls = classifyWithStoredFormat(arrayBuffer, storedFloppy);
         if (cls.kind === 'd88') {
             return new D88Container(arrayBuffer, 0);
         }
@@ -702,13 +756,14 @@
     // 前提: このドライブの前のディスクは、取り出し (C の写しを VFS に書き戻す) → 保存領域への
     // 書き戻し → スロットを空にする、まで済んでいること。
     // 成功: { vfsPath, fddType, classification } を返す。失敗: ドライブを空にして Error を投げる。
-    function insertFloppyImage(module, driveIndex, bytes, displayName) {
+    // storedFloppy: ライブラリに覚えておいた形 (省略時は中身から決める)
+    function insertFloppyImage(module, driveIndex, bytes, displayName, storedFloppy) {
         if (!module || !module.FS || !module._js_eject_disk || !module.ccall) {
             throw new Error('エミュレーターの準備ができていません');
         }
         var arr = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
         var buffer = arr.buffer.slice(arr.byteOffset, arr.byteOffset + arr.byteLength);
-        var cls = classifyFloppyImage(buffer);
+        var cls = classifyWithStoredFormat(buffer, storedFloppy);
         var name = displayName || 'disk';
         if (cls.kind === 'reject') {
             throw new Error(name + ': ' + cls.reason);
@@ -730,7 +785,8 @@
             module._js_eject_disk(driveIndex);
             throw new Error(name + ': ディスクイメージをドライブに入れられませんでした');
         }
-        return { vfsPath: vfsPath, fddType: floppyLampType(arr, cls), classification: cls };
+        return { vfsPath: vfsPath, fddType: floppyLampType(arr, cls), classification: cls,
+                 floppy: floppyFormatForLibrary(cls) };
     }
 
     // ================================================================
@@ -743,6 +799,8 @@
         RawHddContainer: RawHddContainer,
         openContainer: openContainer,
         classifyFloppyImage: classifyFloppyImage,
+        classifyWithStoredFormat: classifyWithStoredFormat,
+        floppyFormatForLibrary: floppyFormatForLibrary,
         insertFloppyImage: insertFloppyImage,
         floppyLampType: floppyLampType,
         FDD_EXTENSIONS: FDD_EXTENSIONS.slice(),

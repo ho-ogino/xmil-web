@@ -9,8 +9,8 @@ const require = createRequire(import.meta.url);
 require('../html/disk_container.js');
 require('../html/disk_fs.js');
 
-const { classifyFloppyImage, openContainer, insertFloppyImage, RawFloppyContainer, FDD_EXTENSIONS } =
-  globalThis.XmilDiskContainer;
+const { classifyFloppyImage, classifyWithStoredFormat, floppyFormatForLibrary, openContainer, insertFloppyImage,
+  RawFloppyContainer, FDD_EXTENSIONS } = globalThis.XmilDiskContainer;
 
 // ---------------------------------------------------------------------------
 // 道具
@@ -211,6 +211,43 @@ test('other formats with headers are rejected, D88 under raw names stays D88', (
   const d88 = minimalD88(0x20);
   assert.equal(classifyFloppyImage(buf(d88)).kind, 'd88');
   assert.equal(openContainer(buf(d88), 'DISK.2HD', 'fdd').constructor.name, 'D88Container');
+});
+
+test('a truncated or broken D88 is not read as a raw disk of the same size', async () => {
+  const boot = new Uint8Array(await readFile(new URL('../assets/lsxdodgers_boot.v1.d88', import.meta.url)));
+  assert.equal(classifyFloppyImage(buf(boot)).kind, 'd88');
+  const cut = boot.slice(0, 368640);  // LSX の 2D (360KB) と同じ大きさ
+  const result = classifyFloppyImage(buf(cut));
+  assert.equal(result.kind, 'reject');
+  assert.match(result.reason, /D88 のディスクイメージが途中で切れています/);
+
+  const broken = boot.slice();
+  new DataView(broken.buffer).setUint32(0x24, boot.length + 1000, true);  // 2 つ目のトラックの位置がディスクの外
+  assert.equal(classifyFloppyImage(buf(broken)).kind, 'reject');
+});
+
+test('the stored library format wins over the current boot sector', () => {
+  // 80×2×8×512 の BPB + 100 バイトの余り。入れた時の形を覚える
+  const bytes = bpbImage({ bps: 512, spc: 2, totSec: 1280, media: 0xFB, fatSz: 2, spt: 8, heads: 2 }, 655360 + 100);
+  const stored = floppyFormatForLibrary(classifyFloppyImage(buf(bytes)));
+  assert.deepEqual(stored.geometry, { cylinders: 80, heads: 2, sectorsPerTrack: 8, sectorSize: 512, hd: 0 });
+  assert.deepEqual(JSON.parse(JSON.stringify(stored)), stored);
+
+  // ゲストがブートセクタを消した。中身から決めると 16×256 になるが、覚えた形は 8×512 のまま
+  bytes.fill(0, 0, 512);
+  assert.deepEqual(geometryOf(classifyFloppyImage(buf(bytes))), [80, 2, 16, 256, 0]);
+  assert.deepEqual(geometryOf(classifyWithStoredFormat(buf(bytes), stored)), [80, 2, 8, 512, 0]);
+  assert.equal(openContainer(buf(bytes), 'X.IMG', 'fdd', stored).getGeometry().sectorsPerTrack, 8);
+  const module = fakeModule();
+  insertFloppyImage(module, 0, bytes, 'X.IMG', stored);
+  assert.deepEqual(module.calls.at(-1), ['ccall', 'js_insert_raw_disk', '/fdd0.2d', 0, 80, 2, 8, 2, 0]);
+
+  // 大きさが覚えた形と合わなくなった
+  assert.equal(classifyWithStoredFormat(new ArrayBuffer(327680), stored).kind, 'reject');
+  // D88 と覚えたのに D88 でなくなった
+  assert.equal(classifyWithStoredFormat(new ArrayBuffer(327680), { kind: 'd88' }).kind, 'reject');
+  // 覚えた形が無ければ中身から
+  assert.equal(classifyWithStoredFormat(new ArrayBuffer(327680), null).kind, 'raw');
 });
 
 test('FDD extensions cover the raw names', () => {

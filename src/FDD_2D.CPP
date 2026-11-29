@@ -271,6 +271,10 @@ BYTE fdd_stat_2d(void) {
 		if ((type == 2) && ((FDC.r < 1) || (FDC.r > g->spt))) {
 			ans |= 0x10;					// RECORD NOT FOUND (セクタ 0 も)
 		}
+		if ((cmnd == 0x0c) &&
+			((FDC.c >= g->cyl) || (FDC.h >= g->heads) || (FDC.media != g->hd))) {
+			ans |= 0x10;					// READ ADDRESS: そのトラック・密度に ID が無い
+		}
 	}
 
 	if (type == 1 || type == 4) {
@@ -290,6 +294,9 @@ BYTE fdd_stat_2d(void) {
 		}
 		if ((type == 2) && (FDC.r) && (FDC.off >= 0) && (FDC.off < (short)GEOM_SECSIZE(raw_geom[FDC.drv]))) {
 			ans |= 0x03;					// DATA REQUEST / BUSY
+		}
+		else if ((cmnd == 0x0c) && (FDC.crc_off >= 0) && (FDC.crc_off < 6)) {
+			ans |= 0x03;					// READ ADDRESS の 6 バイトが残っている (D88 と同じ)
 		}
 		else if (cmnd == 0x0f) {
 			ans |= 0x04;					// error!

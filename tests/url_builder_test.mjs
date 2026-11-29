@@ -379,6 +379,58 @@ test('Relay-derived HTML-like filenames remain text in the real library DOM', { 
   assert.equal(await page.locator('.lib-file-name').textContent(), '_img src=x onerror=alert(1)_.D88');
 });
 
+test('floppy mounts into one drive run one at a time', { skip: !hasBuiltApp }, async () => {
+  await page.goto(`${baseUrl}/xmillennium.html`);
+  // The core attaches the emulator only after start-up finishes (the main content is shown then)
+  await page.waitForFunction(() => window.Module?._js_insert_raw_disk && window.XmilCore
+    && !document.getElementById('main-content').classList.contains('hidden'), null, { timeout: 30_000 });
+  const result = await page.evaluate(async () => {
+    const a = new Uint8Array(327680).fill(0x11);
+    const b = new Uint8Array(327680).fill(0x22);
+    const keyA = (await window.XmilLibrary.addToLibrary(new File([a], 'A.2D'))).key;
+    const keyB = (await window.XmilLibrary.addToLibrary(new File([b], 'B.2D'))).key;
+    const log = [];
+    const originalRead = window.XmilStorage.read;
+    window.XmilStorage.read = async function(key) {
+      log.push('read ' + key);
+      const value = await originalRead.call(this, key);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      return value;
+    };
+    const originalInsert = window.XmilDiskContainer.insertFloppyImage;
+    window.XmilDiskContainer.insertFloppyImage = function(module, drive, bytes, name, stored) {
+      log.push('insert ' + name);
+      return originalInsert.call(this, module, drive, bytes, name, stored);
+    };
+    try {
+      const results = await Promise.all([
+        window.XmilCore.mountFromLibrary(keyA, 'drive1'),
+        window.XmilCore.mountFromLibrary(keyB, 'drive1'),
+      ]);
+      const mounted = window.Module.FS.readFile('/fdd1.2d');
+      return {
+        results, log, keyA, keyB,
+        slot: window.XmilCore.getSlotState().drive1,
+        mountedFirstByte: mounted[0],
+        storedA: Array.from(new Uint8Array(await originalRead.call(window.XmilStorage, keyA)).slice(0, 2)),
+        floppy: window.XmilCore.getLibrary().find((e) => e.key === keyA).floppy,
+      };
+    } finally {
+      window.XmilStorage.read = originalRead;
+      window.XmilDiskContainer.insertFloppyImage = originalInsert;
+      await window.XmilCore.ejectSlot('drive1');
+      localStorage.clear();
+    }
+  });
+  assert.deepEqual(result.results, [true, true]);
+  assert.deepEqual(result.log, ['read ' + result.keyA, 'insert A.2D', 'read ' + result.keyB, 'insert B.2D']);
+  assert.equal(result.slot, result.keyB);
+  assert.equal(result.mountedFirstByte, 0x22);
+  assert.deepEqual(result.storedA, [0x11, 0x11]);
+  assert.equal(result.floppy.kind, 'raw');
+  assert.equal(result.floppy.geometry.sectorsPerTrack, 16);
+});
+
 test('remote same-name import preserves normal OPFS bytes in a separate external namespace', { skip: !hasBuiltApp }, async () => {
   await page.goto(`${baseUrl}/xmillennium.html`);
   const originalDisk = minimalD88(9);

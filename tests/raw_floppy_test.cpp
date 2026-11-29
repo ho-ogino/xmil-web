@@ -343,17 +343,23 @@ static void test_fd2d_state_old_layout(void) {
 static void test_fdc_state_keeps_mounted_backend(void) {
     static BYTE buf[4096];
     reset_drives();
-    // ステートを作った時: FDD1 は D88、FDD0 も D88
+    // ステートを作った時: FDD1 は D88 で書き込みの途中、FDD0 も D88
+    g_files["/fdd1.d88"] = make_d88(0x00, 0x00);
+    CHECK(x1_set_fd(1, 0, (LPSTR)"/fdd1.d88") == 0);
     DISKNUM[0] = DRV_FMT88;
-    DISKNUM[1] = DRV_FMT88;
+    x1_fdc_w(0x0ffc, 0x81);         // FDD1, モーター
+    FDC.c = 0; FDC.media = 0;
+    x1_fdc_w(0x0ffa, 0x01);         // セクタ 1
+    x1_fdc_w(0x0ff8, 0xa0);         // WRITE SECTOR
+    CHECK(FDC.motor && (FDC.cmnd >> 4) == 0x0a && FDC.type == 2);
     WRITEPT[1] = 1;
-    FDC.drv = 1;
     int n = fdc_save_state(buf, sizeof(buf));
     CHECK(n > 0);
 
     // 読む時: FDD1 はべた、FDD0 は空 (入れ直しに失敗)
     reset_drives();
-    mount_raw(1, "/fdd1.2d", make_image(80, 2, 9, 512), 80, 2, 9, 2, 0);
+    std::vector<BYTE> mounted = make_image(80, 2, 9, 512);
+    mount_raw(1, "/fdd1.2d", mounted, 80, 2, 9, 2, 0);
     CHECK(DISKNUM[0] == DRV_EMPTY);
     fdc_begin_state_load();
     CHECK(fdc_load_state(buf, n) == 0);
@@ -373,6 +379,8 @@ static void test_fdc_state_keeps_mounted_backend(void) {
         x1_fdc_w(0x0ffb, 0x55);
     }
     CHECK((fdd_stat_2d() & 0x02) == 0);
+    fdd_flush_2d();
+    CHECK(g_files["/fdd1.2d"] == mounted);
 
     // ステートでも今でも同じなら印は立たない
     reset_drives();
@@ -426,7 +434,7 @@ static void test_raw_geometry_change_cancels_restored_transfer(void) {
     CHECK(g_files["/fdd1.2d"] == img);
 }
 
-static void test_fd88_state_restores_header_only_for_d88_drives(void) {
+static void test_fd88_state_keeps_mounted_header(void) {
     static BYTE buf[200000];
     reset_drives();
     // ステートを作った時の FDD1 の D88 は書き込み禁止
@@ -447,10 +455,60 @@ static void test_fd88_state_restores_header_only_for_d88_drives(void) {
     CHECK(fddd88_load_state(buf, n) == 0);
     CHECK((fdd_stat_d88() & 0x40) == 0);
 
-    // ステートでも今でも D88 → ステートのヘッダー (書き込み禁止)
+    // ステートでも今でも D88 でも、ヘッダーは今入っているディスクの物 (書き込み禁止にならない)。
+    // ヘッダーが違うので別のディスクとして扱う
+    fdc_begin_state_load();
     memcpy(fdc_saved_disknum, DISKNUM, 4);
     CHECK(fddd88_load_state(buf, n) == 0);
-    CHECK(fdd_stat_d88() & 0x40);
+    CHECK((fdd_stat_d88() & 0x40) == 0);
+    CHECK(fdc_state_mismatch & 0x02);
+
+    // 同じヘッダーなら印は立たない
+    n = fddd88_save_state(buf, sizeof(buf));
+    fdc_begin_state_load();
+    memcpy(fdc_saved_disknum, DISKNUM, 4);
+    CHECK(fddd88_load_state(buf, n) == 0);
+    CHECK(fdc_state_mismatch == 0);
+}
+
+static void test_d88_sector_outside_track_is_not_found(void) {
+    reset_drives();
+    // セクタの大きさの欄が、トラックより大きい (0x3000) と言っている
+    std::vector<BYTE> img = make_d88(0x00, 0x00);
+    img[0x2b0 + 14] = 0x00;
+    img[0x2b0 + 15] = 0x30;
+    g_files["/fdd0.d88"] = img;
+    CHECK(x1_set_fd(0, 0, (LPSTR)"/fdd0.d88") == 0);
+    FDC.drv = 0; FDC.c = 0; FDC.h = 0; FDC.r = 1; FDC.cmnd = 0x80; FDC.type = 2; FDC.media = 0; FDC.off = 0;
+    CHECK(fdd_stat_d88() & 0x10);
+    for (int i = 0; i < 0x3000; i++) {
+        FDC.off = (short)i;
+        fdd_read_d88();
+        FDC.data = 0xaa;
+        FDC.cmnd = 0xa0;
+        fdd_write_d88();
+        FDC.cmnd = 0x80;
+    }
+}
+
+static void test_raw_read_address_through_ports(void) {
+    reset_drives();
+    mount_raw(0, "/fdd0.2d", make_image(80, 2, 9, 512), 80, 2, 9, 2, 0);
+    x1_fdc_w(0x0ffc, 0x80);         // FDD0, モーター
+    FDC.media = 0;
+    FDC.c = 5;
+    x1_fdc_w(0x0ff8, 0xc0);         // READ ADDRESS
+    BYTE got[6];
+    for (int i = 0; i < 6; i++) {
+        CHECK((fdd_stat_2d() & 0x03) == 0x03);
+        got[i] = x1_fdc_r(0x0ffb);
+    }
+    CHECK((fdd_stat_2d() & 0x02) == 0);
+    CHECK(got[0] == 5 && got[3] == 2);
+    // 2HD の密度では ID が無い
+    FDC.media = 1;
+    x1_fdc_w(0x0ff8, 0xc0);
+    CHECK(fdd_stat_2d() & 0x10);
 }
 
 int main() {
@@ -465,7 +523,9 @@ int main() {
     test_fdc_state_keeps_mounted_backend();
     test_raw_offset_outside_sector_does_not_advance();
     test_raw_geometry_change_cancels_restored_transfer();
-    test_fd88_state_restores_header_only_for_d88_drives();
+    test_fd88_state_keeps_mounted_header();
+    test_d88_sector_outside_track_is_not_found();
+    test_raw_read_address_through_ports();
     if (g_failures) {
         std::printf("%d failure(s)\n", g_failures);
         return 1;

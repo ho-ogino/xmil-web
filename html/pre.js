@@ -552,23 +552,51 @@
     // コアライブラリ操作
     // ----------------------------------------------------------------
 
-    // FDD のイメージをライブラリに入れてよいか (中身と大きさ)。{ ok, reason, warnings }
+    // FDD のイメージをライブラリに入れてよいか (中身と大きさ)。{ ok, reason, warnings, floppy }
+    // floppy はライブラリの項目に覚えておく形 (マウントのたびに中身から決め直さないため)
     function checkFloppyImageForLibrary(data) {
         if (!window.XmilDiskContainer || !window.XmilDiskContainer.classifyFloppyImage) {
-            return { ok: true, warnings: [] };
+            return { ok: true, warnings: [], floppy: null };
         }
         var cls = window.XmilDiskContainer.classifyFloppyImage(data);
-        if (cls.kind === 'reject') return { ok: false, reason: cls.reason, warnings: [] };
-        return { ok: true, warnings: cls.warnings || [] };
+        if (cls.kind === 'reject') return { ok: false, reason: cls.reason, warnings: [], floppy: null };
+        return { ok: true, warnings: cls.warnings || [], floppy: window.XmilDiskContainer.floppyFormatForLibrary(cls) };
     }
 
-    // FDD をドライブに入れる (前のディスクは取り出し済みであること)。
-    // 成功: { vfsPath, fddType }。失敗: ドライブは空のまま Error を投げる。
-    function insertFloppyToDrive(driveIndex, bytes, displayName) {
+    // FDD をドライブに入れる (前のディスクは取り出し済みであること)。storedFloppy は項目に覚えた形。
+    // 成功: { vfsPath, fddType, floppy }。失敗: ドライブは空のまま Error を投げる。
+    function insertFloppyToDrive(driveIndex, bytes, displayName, storedFloppy) {
         if (!window.XmilDiskContainer || !window.XmilDiskContainer.insertFloppyImage) {
             throw new Error('ディスクの読み込み部品が読み込まれていません');
         }
-        return window.XmilDiskContainer.insertFloppyImage(module, driveIndex, bytes, displayName);
+        return window.XmilDiskContainer.insertFloppyImage(module, driveIndex, bytes, displayName, storedFloppy);
+    }
+
+    // 形を覚えていない古い項目に、入れた時に決めた形を覚えさせる
+    function rememberFloppyFormat(key, floppy) {
+        if (!floppy) return;
+        var lib = getLibrary();
+        var item = lib.find(function(e) { return e.key === key; });
+        if (!item || item.floppy) return;
+        item.floppy = floppy;
+        saveLibrary(lib);
+    }
+
+    // FDD の入れ替え・取り出しは 1 つずつ行う (保存領域を読んでいる間に、別の入れ替えが割り込まないように)
+    var fddOperationTail = Promise.resolve();
+    function runFddOperation(fn) {
+        var run = fddOperationTail.then(fn, fn);
+        fddOperationTail = run.then(function() {}, function() {});
+        return run;
+    }
+    function isFddSlot(slotName) {
+        return slotName === 'drive0' || slotName === 'drive1';
+    }
+    // 外から呼ばれる取り出し (ボタン・公開 API・ライブラリからの削除)。FDD は入れ替えと同じ列に並ぶ。
+    // 入れ替えの中 (mountFromLibraryNow) からは ejectSlot をそのまま呼ぶ
+    function ejectSlotQueued(slotName) {
+        if (isFddSlot(slotName)) return runFddOperation(function() { return ejectSlot(slotName); });
+        return ejectSlot(slotName);
     }
 
     // ファイルをライブラリに追加 (OPFS + localStorage メタ)
@@ -601,9 +629,17 @@
 
         // FDD は中身と大きさを確かめる (知らない形・別形式は断る、少しおかしい物は警告)
         var preloaded = null;
+        var floppyFormat = null;
         if (type === 'fdd') {
-            preloaded = await file.arrayBuffer();
+            try {
+                preloaded = await file.arrayBuffer();
+            } catch(e) {
+                console.error('addToLibrary read failed:', e);
+                updateStatus('追加エラー: ' + file.name);
+                return null;
+            }
             var fddCheck = checkFloppyImageForLibrary(preloaded);
+            floppyFormat = fddCheck.floppy;
             if (!fddCheck.ok) {
                 alert('このディスクイメージは読めません: ' + file.name + '\n' + fddCheck.reason);
                 return null;
@@ -629,6 +665,7 @@
 
             var existingFav = (existingIdx >= 0) ? !!lib[existingIdx].favorite : false;
             var entry = { key: key, name: file.name, type: type, ext: ext, size: file.size, addedAt: new Date().toISOString(), favorite: existingFav };
+            if (floppyFormat) entry.floppy = floppyFormat;
             if (existingIdx >= 0) lib[existingIdx] = entry; else lib.push(entry);
             saveLibrary(lib);
             updateStatus('追加完了: ' + file.name);
@@ -730,9 +767,11 @@
         var key = 'remote_' + source.sourceId;
         var ext = file.name.split('.').pop();
         var data = await file.arrayBuffer();
+        var floppyFormat = null;
         if (type === 'fdd') {
             var fddCheck = checkFloppyImageForLibrary(data);
             if (!fddCheck.ok) throw new Error('このディスクイメージは読めません: ' + fddCheck.reason);
+            floppyFormat = fddCheck.floppy;
             if (fddCheck.warnings.length > 0) {
                 console.warn('外部メディアの注意:', file.name, fddCheck.warnings);
                 updateStatus('注意: ' + file.name + ' — ' + fddCheck.warnings.join(' / '));
@@ -765,6 +804,7 @@
                     lastRemoteState: 'unchanged'
                 }
             };
+            if (floppyFormat) entry.floppy = floppyFormat;
             if (source.strongEtag) entry.externalSource.strongEtag = source.strongEtag;
             var lib = getLibrary();
             lib.push(entry);
@@ -787,7 +827,13 @@
     }
 
     // ライブラリからスロットにマウント。入ったら true、入らなかったら false (Share モードで断った時は null)
-    async function mountFromLibrary(key, slotName) {
+    // FDD は 1 つずつ行う (runFddOperation)
+    function mountFromLibrary(key, slotName) {
+        if (isFddSlot(slotName)) return runFddOperation(function() { return mountFromLibraryNow(key, slotName); });
+        return mountFromLibraryNow(key, slotName);
+    }
+
+    async function mountFromLibraryNow(key, slotName) {
         if (isEphemeralX1PenShare()) {
             var message = 'Share モードでは保存済みメディアをマウントできません';
             updateStatus(message);
@@ -827,9 +873,10 @@
             var driveIndex = slotName === 'drive0' ? 0 : 1;
             if (!module) { updateStatus('エミュレーターの準備ができていません: ' + entry.name); return false; }
             try {
-                var inserted = insertFloppyToDrive(driveIndex, new Uint8Array(data), entry.name);
+                var inserted = insertFloppyToDrive(driveIndex, new Uint8Array(data), entry.name, entry.floppy);
                 vfsPath = inserted.vfsPath;
                 fddDiskType[driveIndex] = inserted.fddType;
+                if (!entry.floppy) rememberFloppyFormat(key, inserted.floppy);
             } catch(e) {
                 console.error('FDD mount failed:', slotName, e);
                 fddDiskType[driveIndex] = null;
@@ -1104,7 +1151,7 @@
         if (!module) throw projectDiskFailure('PROJECT_DISK_MOUNT_FAILED', 'エミュレーターの準備ができていません');
         var inserted;
         try {
-            inserted = insertFloppyToDrive(0, new Uint8Array(bytes), entry.name);
+            inserted = insertFloppyToDrive(0, new Uint8Array(bytes), entry.name, entry.floppy);
         } catch(e) {
             fddDiskType[0] = null;
             throw projectDiskFailure('PROJECT_DISK_MOUNT_FAILED', e && e.message ? e.message : 'FDD0にディスクを入れられませんでした');
@@ -1242,6 +1289,7 @@
                 addedAt: new Date().toISOString(),
                 favorite: false,
                 x1penProject: true,
+                floppy: tx.entry.floppy || null,
                 sourceKey: tx.entry.key,
                 sourceHash: tx.hash,
                 projectCreatedAt: new Date().toISOString()
@@ -1389,7 +1437,7 @@
 
         // マウント中なら先にeject
         for (var sn in slotState) {
-            if (slotState[sn] === key) await ejectSlot(sn);
+            if (slotState[sn] === key) await ejectSlotQueued(sn);
         }
 
         if (window.XmilStorage) {
@@ -2987,8 +3035,8 @@
         // 新FDDパネルのイジェクトボタン
         for (var di = 0; di < 2; di++) {
             (function(d) {
-                if (elements.fddEject[d])   elements.fddEject[d].addEventListener('click',   function() { ejectSlot('drive' + d).catch(function(e) { console.error('eject failed:', e); }); });
-                if (elements.fddHwEject[d]) elements.fddHwEject[d].addEventListener('click', function() { ejectSlot('drive' + d).catch(function(e) { console.error('eject failed:', e); }); });
+                if (elements.fddEject[d])   elements.fddEject[d].addEventListener('click',   function() { ejectSlotQueued('drive' + d).catch(function(e) { console.error('eject failed:', e); }); });
+                if (elements.fddHwEject[d]) elements.fddHwEject[d].addEventListener('click', function() { ejectSlotQueued('drive' + d).catch(function(e) { console.error('eject failed:', e); }); });
             })(di);
         }
 
@@ -4957,7 +5005,7 @@
         detectFileType:    detectFileType,
         mountFromLibrary:  mountFromLibrary,
         mountTemporaryEmm: mountTemporaryEmm,
-        ejectSlot:         ejectSlot,
+        ejectSlot:         ejectSlotQueued,
         flushSlot:         flushSlot,
         getSlotState:      function() { return Object.assign({}, slotState); },
         getSlotGeneration: function(slotName) { return slotGeneration[slotName] || 0; },

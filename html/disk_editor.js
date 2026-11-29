@@ -80,7 +80,7 @@
         if (!data) { alert('ファイルデータが空です'); return; }
 
         // コンテナ解析
-        var container = window.XmilDiskContainer.openContainer(data, entry.name, entry.type);
+        var container = window.XmilDiskContainer.openContainer(data, entry.name, entry.type, entry.floppy);
         if (!container) {
             alert('ディスクイメージの形式を認識できませんでした');
             return;

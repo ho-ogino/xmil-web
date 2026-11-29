@@ -193,6 +193,11 @@ static	int		lastflag = FALSE;
 		cursct = sector;
 		p = D88_BUF;
 		for (sec=0; sec<40;) {
+			// セクタの見出しと中身が、読み込んだトラックの中に収まっていること
+			if ((DWORD)(p - D88_BUF) + sizeof(D88_SECTOR) > cursize ||
+				(DWORD)(p - D88_BUF) + sizeof(D88_SECTOR) + ((D88_SECTOR *)p)->size > cursize) {
+				goto seekerror;
+			}
 			if ((WORD)((D88_SECTOR *)p)->r == sector) {
 				memcpy(&cursec, p, sizeof(D88_SECTOR));
 				curdata = p + sizeof(D88_SECTOR);
@@ -725,11 +730,13 @@ int fddd88_load_state(const BYTE *buf, int len) {
 	int drv;
 	D88_HEADER saved_head[4];
 
-	/* d88head[4]: ステートでも今でも D88 のドライブだけ戻す (ほかは入れた時に読んだヘッダーのまま) */
+	/* d88head[4]: 今入っているディスクのヘッダー (入れた時に読んだ物) を正とし、ステートの値では上書きしない。
+	 * ステートでも今でも D88 なのにヘッダー (書き込み禁止・トラックの位置など) が違えば、別のディスクとして扱う */
 	SS_READ(buf, pos, saved_head, sizeof(saved_head));
 	for (drv = 0; drv < 4; drv++) {
-		if ((DISKNUM[drv] == DRV_FMT88) && (fdc_saved_disknum[drv] == DRV_FMT88)) {
-			d88head[drv] = saved_head[drv];
+		if ((DISKNUM[drv] == DRV_FMT88) && (fdc_saved_disknum[drv] == DRV_FMT88) &&
+			(memcmp(&saved_head[drv], &d88head[drv], sizeof(D88_HEADER)) != 0)) {
+			fdc_state_mismatch |= (BYTE)(1 << drv);
 		}
 	}
 	/* cursec */
@@ -765,9 +772,10 @@ int fddd88_load_state(const BYTE *buf, int len) {
 			curdata = &D88_BUF[16];  /* safe fallback (same as seekerror) */
 	}
 
-	/* トラックの写しが、今 D88 でない (またはステートで D88 でなかった) ドライブを指していれば捨てる */
+	/* トラックの写しが、今 D88 でない (またはステートで D88 でなかった、ヘッダーが違う) ドライブを指していれば捨てる */
 	if ((curdrv >= 0) && (curdrv < 4) &&
-		((DISKNUM[curdrv] != DRV_FMT88) || (fdc_saved_disknum[curdrv] != DRV_FMT88))) {
+		((DISKNUM[curdrv] != DRV_FMT88) || (fdc_saved_disknum[curdrv] != DRV_FMT88) ||
+		 (fdc_state_mismatch & (1 << curdrv)))) {
 		curdrv = -1;
 		curtrk = -1;
 		cursct = -1;
