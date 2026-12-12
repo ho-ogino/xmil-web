@@ -343,6 +343,13 @@
         KNOWN_MNEMONICS[m] = true;
     });
 
+    // Is line[i] the start of a 3-character literal 'x'? The quote of AF' is not, even when a
+    // comment follows it directly (EX AF,AF';comment would otherwise read as AF + ';').
+    function isCharLiteralAt(line, i) {
+        if (line[i] !== "'" || i + 2 >= line.length || line[i + 2] !== "'") return false;
+        return !/(^|[^A-Za-z0-9_])AF$/i.test(line.substring(0, i));
+    }
+
     function parseLine(line) {
         // Returns { label, mnemonic, operands, comment, raw }
         var result = { label: null, mnemonic: null, operands: '', comment: null, raw: line };
@@ -352,6 +359,8 @@
         var inString = false;
         for (var i = 0; i < line.length; i++) {
             if (line[i] === '"') inString = !inString;
+            // A character literal 'x' (also ';') is not a comment
+            if (!inString && isCharLiteralAt(line, i)) { i += 2; continue; }
             if (!inString && line[i] === ';') { commentIdx = i; break; }
         }
         var code = commentIdx >= 0 ? line.substring(0, commentIdx) : line;
@@ -1012,6 +1021,8 @@
             var inStr = false;
             for (var ci = 0; ci < line.length; ci++) {
                 if (line[ci] === '"') inStr = !inStr;
+                // ';' inside a character literal 'x' is not a comment (same rule as parseLine)
+                if (!inStr && isCharLiteralAt(line, ci)) { ci += 2; continue; }
                 if (!inStr && line[ci] === ';') return line.substring(0, ci).trimEnd();
             }
             return line.trimEnd();
