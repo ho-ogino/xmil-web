@@ -337,7 +337,7 @@
     ],
     "notes": [
       "CALL and GETREG exchange values through registered Z80 register variables. ^CY is another name for ^CARRY.",
-      "^A is the A register alone: after GETREG its high byte is 0, and assigning to ^A does not change ^CARRY. The register work therefore takes one byte more than ^AF, ^BC and the other pairs; refer to the registers by name, not by fixed offsets in the work area.",
+      "^A is the A register alone: after GETREG its high byte is 0, and assigning to ^A does not change ^CARRY. The register work area therefore needs one more byte than before, which moves ^CARRY and the registers after it by one; refer to the registers by name, not by fixed offsets in the work area.",
       "MEMCPY with length 0 and MEMSET with count 0 write nothing; MEMSET with count 1 writes one byte.",
       "@KBUFF is the address of the keyboard input buffer.",
       "SOS and SOSW are compatibility work arrays provided by this compiler/runtime profile. Do not infer historical S-OS fixed-address layouts that are not documented by the runtime.",
