@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## X millennium Web / X1Pen Web 0.16.0 / x1pen-mcp 2.14.0
+
+X millennium Web・X1Pen Web と x1pen-mcp の新しい版です。X1Pen Connector は 1.4.0 のままです（変えていません）。X millennium Web は、ヘッダーの無い「べた」のディスクイメージを読み書きできるようになります。X1Pen の SLANG タブと HuBASIC タブは、SLANG-compiler 0.30.0 のバンドルでビルドするようになります。x1pen-mcp のリファレンスはこのバンドルに合わせてあるので、X1Pen Web と x1pen-mcp は一緒に新しくしてください（下の「版の組み合わせ」）。
+
+**ステートセーブの版が 4 になります。** 0.16.0 で作ったステートは、前の版では読めません。
 
 ### X millennium Web
 
@@ -15,7 +19,7 @@
 - **ステートセーブの版を 4 に上げました。** 前の版のステートも読めます。版 4 のステートは、前の版の X millennium Web では読めません。
   - ステートを読むとき、ドライブのディスクの形（D88・べた・空）は、ステートの記録でなく今入っているディスクに従います。ステートを作ったときと形が違うドライブは、読み書きの途中の状態を捨てて注意を出します。
 
-### X1Pen Web
+### X1Pen Web 0.16.0
 
 - **SLANG タブと HuBASIC タブを、SLANG-compiler 0.30.0 のバンドル（5967965）でビルドするようにしました。** HuBASIC の変換（hubasic2sl 0.1.0-alpha）は同じで、変わったのはコンパイラとランタイムです。同じプログラムでも、ランタイムが変わるので、ビルドしたバイナリの大きさは少し変わります。
   - `MEMSET` の長さ 0・1 と `MEMCPY` の長さ 0 で、メモリーを 64K 分書いてしまっていたのを直しました。
@@ -31,10 +35,17 @@
     - Hu-BASIC 形式のディスクから、256 バイト以上をまとめて読むのが速くなりました。
 - X1Pen のアセンブラで、`CP ';'` の `';'` をコメントの始まりと読み違えて、エラーにしていたのを直しました。`LD A,'"' ; コメント` のように `'"'` のある行のコメントも、正しく外すようにしました。`EX AF,AF'` のすぐあとの `;` は、これまでどおりコメントです。
 
-### x1pen-mcp
+### x1pen-mcp 2.14.0
 
 - SLANG のリファレンスを slangc 0.30.0（5967965）に合わせました。`FDELETE`・`FRENAME`・`FFIRST`・`FNEXT`、`^A` と `GETREG()`、`MEMSET`・`MEMCPY` の長さ 0 を書いています。
 - HuBASIC のリファレンスを 5967965 に合わせました（変換の仕組みは同じです）。
+
+### 版の組み合わせ
+
+- x1pen-mcp 2.14.0 は、X1Pen Web 0.16.0 のバンドル（5967965）を前提にしています。
+  - x1pen-mcp 2.13.0 と X1Pen Web 0.16.0、x1pen-mcp 2.14.0 と X1Pen Web 0.15.0 の組み合わせでは、X1Pen が SLANG・HuBASIC のバンドルを読み込んだあと、`x1pen_get_language_profile` が `compatible: false` を返します。読み込む前は profile ID だけを比べます。
+  - ほかのツールはそのまま使えます。両方を新しくすれば `compatible: true` に戻ります。
+- 必要な feature は増えていないので、X1Pen Connector は 1.4.0 のまま、どちらの組み合わせでも使えます。
 
 ## X1Pen Web 0.15.0 / x1pen-mcp 2.13.0
 
