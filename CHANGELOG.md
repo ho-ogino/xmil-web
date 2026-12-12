@@ -43,9 +43,9 @@ X millennium Web・X1Pen Web と x1pen-mcp の新しい版です。X1Pen Connect
 ### 版の組み合わせ
 
 - x1pen-mcp 2.14.0 は、X1Pen Web 0.16.0 のバンドル（5967965）を前提にしています。
-  - x1pen-mcp 2.13.0 と X1Pen Web 0.16.0、x1pen-mcp 2.14.0 と X1Pen Web 0.15.0 の組み合わせでは、`x1pen_get_language_profile` が `compatible: false` を返します。
-  - ほかの道具はそのまま使えます。両方を新しくすれば `compatible: true` に戻ります。
-- X1Pen Connector 1.4.0 のまま、どちらの組み合わせでも使えます（feature は増えていません）。
+  - x1pen-mcp 2.13.0 と X1Pen Web 0.16.0、x1pen-mcp 2.14.0 と X1Pen Web 0.15.0 の組み合わせでは、X1Pen が SLANG・HuBASIC のバンドルを読み込んだあと、`x1pen_get_language_profile` が `compatible: false` を返します。読み込む前は profile ID だけを比べます。
+  - ほかのツールはそのまま使えます。両方を新しくすれば `compatible: true` に戻ります。
+- 必要な feature は増えていないので、X1Pen Connector は 1.4.0 のまま、どちらの組み合わせでも使えます。
 
 ## X1Pen Web 0.15.0 / x1pen-mcp 2.13.0
 
