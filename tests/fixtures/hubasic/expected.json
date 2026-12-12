@@ -1,5 +1,5 @@
 {
-  "revision": "2eb76f619e21e0f8c20b1202f0febe26e40212e9",
+  "revision": "5967965a74eaf8a0e40a25499bd666d28c6a2e4b",
   "basAbi": 4,
   "basFileAbi": 1,
   "assembler": {
@@ -48,9 +48,9 @@
       "env": "x1native_hufs",
       "transpileOptions": {},
       "diskMainName": "FILEIO",
-      "binLength": 5425,
-      "workEnd": 14438,
-      "d88Sha256": "47f997e3e6edf63572b8a1b9de2819b33192f536c8ef8adcd7b4cf8bc300509c",
+      "binLength": 5430,
+      "workEnd": 14443,
+      "d88Sha256": "ebf2a337a067cc9249d43a417e67a49dcb09b695979774763adc3b68a4d21ff7",
       "files": [
         {
           "name": "GREET.TXT",

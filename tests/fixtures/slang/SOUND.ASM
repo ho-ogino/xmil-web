@@ -1,8 +1,6 @@
 	ORG	$0100
 ENV_TYPE EQU 1 
 OS_TYPE EQU 0
-LD HL,($0001)
-LD (WBOOTBK),HL
 ; WORK ZERO CLEAR
 XOR A
 LD HL,__WORK__
@@ -10,8 +8,18 @@ LD DE,__WORK__+1
 LD BC,__WORKEND__-__WORK__-1
 LD (HL),A
 LDIR
+; WBOOTBK は WORK の中にあるので、0 にした後で控える
+LD HL,($0001)
+LD (WBOOTBK),HL
+; LSX-Dodgers の作業領域は 256 バイト境界にあり、($0001) (WBOOT の飛び先) の上位バイトがその上位
+; (LSX-Dodgers の LDMAP.TXT)。作業領域の中の位置は版・機種によらないので、作業領域の番地を控えて
+; そこからの位置で読む。($0001) は sGETL などが一時的に書き換えるので、ここで 1 回だけ控える
+LD L,0
+LD (LSXWORK),HL
  CALL RUNTIME_INIT
-LD HL,EEC0H   ; LSX-Dodgers 1.62c
+; CTC の割り込みベクター (LSX-Dodgers の CTC0、作業領域の +$C0)
+LD HL,(LSXWORK)
+LD L,$C0
 LD (_CTCVEC),HL
 LD IY,__IYWORK
 CALL MAIN
@@ -398,9 +406,9 @@ _HL EQU (__WORK__ + 8)
 _IX EQU (__WORK__ + 10)
 _IY EQU (__WORK__ + 12)
 _AF EQU (__WORK__ + 14)
-_CARRY EQU (__WORK__ + 16)
-_ZERO EQU (__WORK__ + 18)
-_SP EQU (__WORK__ + 20)
+_CARRY EQU (__WORK__ + 17)
+_ZERO EQU (__WORK__ + 19)
+_SP EQU (__WORK__ + 21)
 _A EQU (_AF + 1)
 __IYWORK EQU (__WORK__ + 256)
 sCRTCD EQU (__WORK__ + 512)
@@ -415,8 +423,10 @@ sSUBBF EQU (__WORK__ + 808)
 sSPBK EQU (__WORK__ + 1064)
 WBOOTBK EQU (__WORK__ + 1066)
 _CTCVEC EQU (__WORK__ + 1068)
-LASTVSYNCFLAG EQU (__WORK__ + 1070)
-VSYNCCOUNTER EQU (__WORK__ + 1071)
-WORKEND EQU (__WORK__ + 1072)
+LSXWORK EQU (__WORK__ + 1070)
+LSXCTC EQU (__WORK__ + 1072)
+LASTVSYNCFLAG EQU (__WORK__ + 1074)
+VSYNCCOUNTER EQU (__WORK__ + 1075)
+WORKEND EQU (__WORK__ + 1076)
 
-__WORKEND__ EQU (__WORK__ + 1072)
+__WORKEND__ EQU (__WORK__ + 1076)

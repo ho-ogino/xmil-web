@@ -1,8 +1,6 @@
 	ORG	$0100
 ENV_TYPE EQU 1 
 OS_TYPE EQU 0
-LD HL,($0001)
-LD (WBOOTBK),HL
 ; WORK ZERO CLEAR
 XOR A
 LD HL,__WORK__
@@ -10,8 +8,18 @@ LD DE,__WORK__+1
 LD BC,__WORKEND__-__WORK__-1
 LD (HL),A
 LDIR
+; WBOOTBK は WORK の中にあるので、0 にした後で控える
+LD HL,($0001)
+LD (WBOOTBK),HL
+; LSX-Dodgers の作業領域は 256 バイト境界にあり、($0001) (WBOOT の飛び先) の上位バイトがその上位
+; (LSX-Dodgers の LDMAP.TXT)。作業領域の中の位置は版・機種によらないので、作業領域の番地を控えて
+; そこからの位置で読む。($0001) は sGETL などが一時的に書き換えるので、ここで 1 回だけ控える
+LD L,0
+LD (LSXWORK),HL
  CALL RUNTIME_INIT
-LD HL,EEC0H   ; LSX-Dodgers 1.62c
+; CTC の割り込みベクター (LSX-Dodgers の CTC0、作業領域の +$C0)
+LD HL,(LSXWORK)
+LD L,$C0
 LD (_CTCVEC),HL
 LD IY,__IYWORK
 CALL MAIN
@@ -204,35 +212,40 @@ RET
 .fl4
 OR	A
 JR	NZ,GETKY_FL5
-; LSX-Dodgers 1.62c: キーデータ直読み（バージョン不一致時はNOP×3に書き換え済み）
+; LSX-Dodgers の押しているキー (_KEYD) の直読み。GETKY_DOINIT が LSX-Dodgers のときだけ
+; LD A,(nn) に書き換える。それまで (と LSX-Dodgers でないとき) は NOP×3 で、A = 0 のまま
 GETKY_PATCH:
-LD	A,($EE92)
+NOP
+NOP
+NOP
 GETKY_FL5:
 AND	A
 RET
 
 GETKY_DOINIT:
-; sGETKY初回: LSX-Dodgersバージョン判定＋自己書き換え
+; sGETKY初回: LSX-Dodgers なら、押しているキー (_KEYD) の直読みを GETKY_PATCH に書く。
+; _KEYD は作業領域の +$92 (版・機種によらない。MSX 版の LSX-Dodgers は書かないので 0 のまま)
 PUSH	BC
 PUSH	DE
 PUSH	HL
-; _DOSVER (C=$6F) でバージョン取得
+; _DOSVER (C=$6F)。LSX-Dodgers は BC = $011D (MSX 版は $001D) を返す
+; (MSX-DOS2 は B が 2 以上、MSX-DOS1・CP/M は C が $1D にならない)
 LD	C,$6F
 CALL	$0005
-; DE = LSX-Dodgersバージョン (1.62c = $0162)
-LD	A,D
-CP	$01
-JR	NZ,.getky_nopatch
-LD	A,E
-CP	$62
-JR	Z,.getky_patchdone
-.getky_nopatch:
-; バージョン不一致: LD A,(nn) → NOP×3 に書き換え
-XOR	A
-LD	(GETKY_PATCH),A		; $3A(LD A,(nn)) → $00(NOP)
-LD	(GETKY_PATCH+1),A	; → NOP
-LD	(GETKY_PATCH+2),A	; → NOP
-.getky_patchdone:
+LD	A,C
+CP	$1D
+JR	NZ,.getky_done
+LD	A,B
+CP	2
+JR	NC,.getky_done
+; LSX-Dodgers: NOP×3 → LD A,(作業領域+$92)
+LD	A,$3A			; LD A,(nn)
+LD	(GETKY_PATCH),A
+LD	A,$92
+LD	(GETKY_PATCH+1),A
+LD	A,(LSXWORK+1)
+LD	(GETKY_PATCH+2),A
+.getky_done:
 ; 初期化コード自体を無効化: JP → NOP×3
 XOR	A
 LD	(GETKY_INIT),A
@@ -425,13 +438,11 @@ POP	BC
 ; _WIDTH_MINUS ($+$BC), WK1FD0 ($+$BF) が一括更新され、プログラム終了後
 ; に LSX がプロンプト再描画で CRTC を再設定しても画面が崩れない
 ; (refs/MODE.ASM X1 パスと同じ考え方)。
-; LSX 基底は WBOOT の JP 先アドレス ($0001 のワード) から動的に取得する。
-; WBOOTBK は SLANGINIT の直後に WORK ゼロクリアされて使えないため
-; 直接 ($0001) を読む必要がある。
+; LSX 基底 (作業領域) は、起動時に ($0001) (WBOOT の JP 先) から控えた LSXWORK から取る。
 ; ※ 本実装は LSX_HEIGHT を 25 に固定して運用する (X1 CRTC が 25 行表示
 ;   なので物理画面を使い切れる形)。LSX デフォルト (24) から 25 に書き換え
 ;   られるので、WIDTH 呼出し以降 LSX 内部の HEIGHT も 25 になる点に注意。
-LD	HL,($0001)		; HL = WBOOT の JP 先 (= LSX 基底 + 微小オフセット)
+LD	HL,(LSXWORK)		; HL = LSX 基底 (作業領域)
 LD	L,$B0			; HL = LSX_base + $B0 (CRTCD 先頭)
 EX	DE,HL			; DE = dest (LSX CRTCD)
 LD	HL,_CRTCD		; HL = source (ローカル 16 byte)
@@ -440,7 +451,7 @@ LDIR
 ; LSX の _HEIGHT ($+$97) を 25 に書き込む。
 ; テンプレート側の _PAGE_MINUS = -WIDTH*25 と整合が取れ、LSX が 25 行目も
 ; 使い切るようになる。
-LD	HL,($0001)
+LD	HL,(LSXWORK)
 LD	L,$97
 LD	(HL),25
 LD	A,(WK1FD0)
@@ -451,14 +462,22 @@ AND	A
 RET
 
 CTRL0B:
+LD	HL,(LSXWORK)
+LD	L,_TXADR
+LD	(HL),0
+INC	HL
+LD	(HL),0
 LD	HL,0
-LD	(_TXADR),HL
 RET
 
 CTRL0C:
 CALL	CTRL0B
 CTRL06:
-LD	BC,(_TXADR)
+LD	HL,(LSXWORK)
+LD	L,_TXADR
+LD	C,(HL)
+INC	HL
+LD	B,(HL)
 .C1AX1
 LD	A,B
 OR	038H
@@ -482,7 +501,13 @@ LD H,E
 PUSH	BC
 PUSH	HL
 CALL	AT_VRCALC
-LD	(_TXADR),HL
+LD	B,H
+LD	C,L
+LD	HL,(LSXWORK)
+LD	L,_TXADR
+LD	(HL),C
+INC	HL
+LD	(HL),B
 POP	HL
 POP	BC
 RET
@@ -513,7 +538,11 @@ CP 00EH
 JR C,PRT_CTRL
 ; PRINT ANK
 LD	E,A
-LD	BC,(_TXADR)
+LD	HL,(LSXWORK)
+LD	L,_TXADR
+LD	C,(HL)
+INC	HL
+LD	B,(HL)
 LD	A,B
 OR	038H
 LD	B,A
@@ -524,7 +553,11 @@ LD A,B
 AND 007H
 LD B,A
 INC BC
-LD	(_TXADR),BC
+LD	HL,(LSXWORK)
+LD	L,_TXADR
+LD	(HL),C
+INC	HL
+LD	(HL),B
 LD	A,E
 PRT_END:
 POP HL
@@ -545,7 +578,7 @@ DS  4
 
 CTRL0D:
 ; BDOSにCR+LFを送りLSX-Dodgersに改行・スクロールを委譲
-; _TXADR($EE8E)はLSX-Dodgersと共有しているため自動的に同期される
+; _TXADR (LSX-Dodgers の作業領域の +$8E) は LSX-Dodgers と共有しているため自動的に同期される
 PUSH DE
 LD E,$0D
 LD C,$06
@@ -650,7 +683,7 @@ RET
 
 X1WORK:
 ; LSX-Dodgers 1.62c ワーク共有
-_TXADR		EQU	$EE8E	; テキストカーソルVRAMアドレス
+_TXADR		EQU	$8E	; テキストカーソルVRAMアドレス (LSX-Dodgers の作業領域 LSXWORK の中の位置。版によらない)
 ; CRTCD 関連 (_WIDTH / _PAGE_MINUS / _WIDTH_MINUS / WK1FD0) は WIDTH 内で
 ; LSX_base + $B0 へ 16 byte LDIR することで同期するため、個別 EQU は不要。
 AT_COLORF:
@@ -710,9 +743,9 @@ _HL EQU (__WORK__ + 10)
 _IX EQU (__WORK__ + 12)
 _IY EQU (__WORK__ + 14)
 _AF EQU (__WORK__ + 16)
-_CARRY EQU (__WORK__ + 18)
-_ZERO EQU (__WORK__ + 20)
-_SP EQU (__WORK__ + 22)
+_CARRY EQU (__WORK__ + 19)
+_ZERO EQU (__WORK__ + 21)
+_SP EQU (__WORK__ + 23)
 _A EQU (_AF + 1)
 __IYWORK EQU (__WORK__ + 256)
 sCRTCD EQU (__WORK__ + 512)
@@ -727,8 +760,10 @@ sSUBBF EQU (__WORK__ + 808)
 sSPBK EQU (__WORK__ + 1064)
 WBOOTBK EQU (__WORK__ + 1066)
 _CTCVEC EQU (__WORK__ + 1068)
-LASTVSYNCFLAG EQU (__WORK__ + 1070)
-VSYNCCOUNTER EQU (__WORK__ + 1071)
-WORKEND EQU (__WORK__ + 1072)
+LSXWORK EQU (__WORK__ + 1070)
+LSXCTC EQU (__WORK__ + 1072)
+LASTVSYNCFLAG EQU (__WORK__ + 1074)
+VSYNCCOUNTER EQU (__WORK__ + 1075)
+WORKEND EQU (__WORK__ + 1076)
 
-__WORKEND__ EQU (__WORK__ + 1072)
+__WORKEND__ EQU (__WORK__ + 1076)

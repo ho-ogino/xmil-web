@@ -1,8 +1,8 @@
 {
-  "slangCompilerRevision": "2eb76f619e21e0f8c20b1202f0febe26e40212e9",
+  "slangCompilerRevision": "5967965a74eaf8a0e40a25499bd666d28c6a2e4b",
   "dirty": false,
   "hubasic2slVersion": "0.1.0-alpha",
-  "slangcVersion": "0.29.0",
+  "slangcVersion": "0.30.0",
   "basAbi": 4,
   "basFileAbi": 1,
   "loadAddress": 4096,
@@ -246,19 +246,19 @@
       "size": 11358
     },
     {
-      "path": "_framework/SLANGCompiler.Core.l96g5s8pop.wasm",
-      "sha256": "b9581e5928a8a41c277bd40453a0f0f1c54ee52fffd16d0dbc9b7897396b98fa",
-      "size": 389397
+      "path": "_framework/SLANGCompiler.Core.efln9otghl.wasm",
+      "sha256": "c65acb44a1745696d325d2c7c9cef06e2f3751509940161771853ec4bf221cc3",
+      "size": 390933
     },
     {
-      "path": "_framework/SLANGCompiler.Core.l96g5s8pop.wasm.br",
-      "sha256": "81a3f6e4c89dafab6505395ed6544d7bf9098c87477b63817336bd6b5c79aae3",
-      "size": 128697
+      "path": "_framework/SLANGCompiler.Core.efln9otghl.wasm.br",
+      "sha256": "2d1310d939f95bf9eb05aa64c1dcfe8bff42c51ae9cecc6df8f767228776060e",
+      "size": 129039
     },
     {
-      "path": "_framework/SLANGCompiler.Core.l96g5s8pop.wasm.gz",
-      "sha256": "7e742c6e0ddf0b038f765d528765a4d25a73346a7e3c11b46ad6634ac6b03b2c",
-      "size": 156671
+      "path": "_framework/SLANGCompiler.Core.efln9otghl.wasm.gz",
+      "sha256": "f62e19945195b4c06982d9dd1398c127957fd112c9b6c37385c292959908cd8e",
+      "size": 157251
     },
     {
       "path": "_framework/System.Collections.358xga0trv.wasm",
@@ -652,18 +652,18 @@
     },
     {
       "path": "_framework/dotnet.js",
-      "sha256": "7503e95f960059775d92cf6bdeabc17c686eb1a48dab2e3e81c37cc692ffbde9",
+      "sha256": "014c814578dedec6565e81b2c5c2f7627bcc00bf58f7d05e197bd26589b0c00c",
       "size": 47181
     },
     {
       "path": "_framework/dotnet.js.br",
-      "sha256": "f36f8b46c36b796d8a78e374eed6fd015a1b03c71e688c4df6d64d7b3a4c40cc",
-      "size": 12832
+      "sha256": "95a4b5d1d79dc438de284635d973836917c0433fc664658ae5c002d63a2ccaf6",
+      "size": 12800
     },
     {
       "path": "_framework/dotnet.js.gz",
-      "sha256": "78d41fa6c7b0e76e8350f9d993df0ece0021adfbae2479bb850c7ae63d17f787",
-      "size": 14510
+      "sha256": "3cd46a024797fd771f864c53899a8a6e403129a7e10b427ece9ffb5277e6ac67",
+      "size": 14509
     },
     {
       "path": "_framework/dotnet.native.3bptkeu1pi.wasm",
@@ -711,19 +711,19 @@
       "size": 57094
     },
     {
-      "path": "_framework/hubasic2sl-wasm.qk4ebmvj5k.wasm",
-      "sha256": "563e1bb98545b1e6b05d0b27fc503b81dc24f102543f3ef5a263aae05f18a86e",
-      "size": 271637
+      "path": "_framework/hubasic2sl-wasm.qt8fzgq2hx.wasm",
+      "sha256": "6e3d6f4d1ccbeacf157ec5081b03097f09b6d8a14e87fc2a8cab2268eb7e3258",
+      "size": 273685
     },
     {
-      "path": "_framework/hubasic2sl-wasm.qk4ebmvj5k.wasm.br",
-      "sha256": "86c002014c94d2866badc10f62db461d4cbf13be11e45cde050dad1d63212563",
-      "size": 87752
+      "path": "_framework/hubasic2sl-wasm.qt8fzgq2hx.wasm.br",
+      "sha256": "a6f6a5aa9649c0659f3e813151591fcfc7de565530d256360bf65360fb805f8f",
+      "size": 88827
     },
     {
-      "path": "_framework/hubasic2sl-wasm.qk4ebmvj5k.wasm.gz",
-      "sha256": "2edc89ac6aef4c784c6693b71a5b1490da70efff9065ed4c3e9e8d5954f67544",
-      "size": 109190
+      "path": "_framework/hubasic2sl-wasm.qt8fzgq2hx.wasm.gz",
+      "sha256": "2229857889437bbbb6193f8cc79022df4130c12dacd5b96d32caf28171e85eb2",
+      "size": 110667
     },
     {
       "path": "env/x1.env",
@@ -797,13 +797,13 @@
     },
     {
       "path": "runtime/liblsx_base.asm",
-      "sha256": "45efba1977c9eeec71fc44ea1b397e3b08430bdeea02fc3a3739c7b0fd8c6e82",
-      "size": 9040
+      "sha256": "e2d9efd6b58ba15b58b667837a539f2fe5824d593388d8da1c1cdafce2fb99c0",
+      "size": 9906
     },
     {
       "path": "runtime/liblsx_file.asm",
-      "sha256": "7c877efd7cd7af9e816e6f96381ea9547e39c8614e66d187ae6a3162ec44b020",
-      "size": 6735
+      "sha256": "7686331945c9e0360e45e35b1e14741048112f2bf27e471bb2df9de4387bc8ef",
+      "size": 13333
     },
     {
       "path": "runtime/liblsx_input.asm",
@@ -822,23 +822,23 @@
     },
     {
       "path": "runtime/libsoroban.asm",
-      "sha256": "0cd4840bb0336b3e93d92f98172ede01fa5d3c947b82f419960e1b094c420ef0",
-      "size": 34449
+      "sha256": "54eb042409b0d0496ef0fa5ed0948f8a8c2d05d02372e49b8896a7f1c9c175fa",
+      "size": 34450
     },
     {
       "path": "runtime/libx1_arkos.asm",
-      "sha256": "c102bdeac4547da99f09be4ce34b789686ca9edfaab298404f8165b6ac7b68a6",
-      "size": 5678
+      "sha256": "7a26e636b573dfc98acaa3548b27f1eb336598c02c9a6ae39c2fc4a8efc68fbb",
+      "size": 7200
     },
     {
       "path": "runtime/libx1_banjo.asm",
-      "sha256": "15d5a103479710ba14d358e858ad8cc4f3c62fd4f1529a159d743cf5c6006098",
-      "size": 4847
+      "sha256": "19e1fd50e8c0e55a0dd1271850858397a10c825b120dc9bcc995c0af9fbd4e9b",
+      "size": 4874
     },
     {
       "path": "runtime/libx1_base.asm",
-      "sha256": "0bc6e48792f40d5b6b5e56fd6758d368750ccaeff86ccc7b9a156ecef3ee3388",
-      "size": 5011
+      "sha256": "d913d149b61b9867ed89451f8431e8dabacf1e2482e2c307f257fdf8f0b726cf",
+      "size": 5095
     },
     {
       "path": "runtime/libx1_basic.asm",
@@ -867,13 +867,13 @@
     },
     {
       "path": "runtime/libx1_print.asm",
-      "sha256": "c2c8a0519c4d26c33c8ed0324bbdd931e0ce6749eb2e7867ffe64f41f486c9b5",
-      "size": 8724
+      "sha256": "d9deb404f37c2487dcb1b2f3f14363186bf47c032956c4ae16a5f0ae6f68acc3",
+      "size": 9021
     },
     {
       "path": "runtime/libx1_psg.asm",
-      "sha256": "07de7959b7db2a2a317dd3334e2528f95a20c72e1e44eaeb0aa9345df52271f2",
-      "size": 48545
+      "sha256": "2d16fd97959f33e0af5b043c72ee626181ff52d3f496f49512fcb4c16052e91c",
+      "size": 48752
     },
     {
       "path": "runtime/libx1_sgl.asm",
@@ -887,13 +887,13 @@
     },
     {
       "path": "runtime/libx1native_base.asm",
-      "sha256": "68f3ce7aa124dd1911fa6adbce0a37e8b3c735f66881ce21978f022c727af641",
-      "size": 15192
+      "sha256": "126b76331821c5c3c1c6354e7e86f1ec306ca2ee0983e7040178b017a0911803",
+      "size": 15195
     },
     {
       "path": "runtime/libx1native_hufs.asm",
-      "sha256": "281083c4f3e5c8c86ca6ad9fe4dcd55d5622ab4c4b5ffb48c201c985827e3af1",
-      "size": 44991
+      "sha256": "ba81ee79384627d005e692a13618f8a4b768f5fa029491ccba6ddfc6b6c0cbc3",
+      "size": 47224
     },
     {
       "path": "runtime/libx1native_input.asm",
@@ -907,8 +907,8 @@
     },
     {
       "path": "runtime/libx1native_slfs.asm",
-      "sha256": "af83dca88d206ad134c5bb28dd521e2caa39272ed430ddeea761103dcad6376e",
-      "size": 19688
+      "sha256": "25a26fb7a67d0a453e4b173ad19d4f39ee61d14460b4cf6807b521af63dc5828",
+      "size": 19877
     },
     {
       "path": "runtime/libx1native_tape.asm",
@@ -917,8 +917,8 @@
     },
     {
       "path": "runtime/runtime.asm",
-      "sha256": "1e3d387728dc7253657ff29f29c9d5a946498b09b969174834f9ee479740830a",
-      "size": 7198
+      "sha256": "5a94a1b1721ebd6b7414223cb69e4d384a42b2538f27d8804a70bdf826b7782e",
+      "size": 7611
     },
     {
       "path": "testdata/FILEIO.BAS",
@@ -932,8 +932,8 @@
     },
     {
       "path": "testdata/FILEIO.LST",
-      "sha256": "b06c6cd368ea6e40b16390aa0c93fd1c1f7fe4edc5a076050b6757069d5ed460",
-      "size": 198064
+      "sha256": "a576d21bae78b05b014313f836cc87c477599cf8c12d1270746f73ca9cd21e29",
+      "size": 199206
     },
     {
       "path": "testdata/FILEIO.SL",
@@ -942,12 +942,12 @@
     },
     {
       "path": "testdata/FILEIO.bin",
-      "sha256": "06ed0cbf7772c05e86e7a42d3da33a196d251c41ce9df733890c1ad004bf451e",
-      "size": 5425
+      "sha256": "f140843c2e798c6c5c4745a4f5ffb2421a95b53253484d71d7999f53df89210d",
+      "size": 5430
     },
     {
       "path": "testdata/FILEIO.d88",
-      "sha256": "47f997e3e6edf63572b8a1b9de2819b33192f536c8ef8adcd7b4cf8bc300509c",
+      "sha256": "ebf2a337a067cc9249d43a417e67a49dcb09b695979774763adc3b68a4d21ff7",
       "size": 348848
     },
     {
@@ -957,8 +957,8 @@
     },
     {
       "path": "testdata/FLOAT.LST",
-      "sha256": "c56de1185ce3ac7c4a57c656c6a1e31378d1b2dabca2798b8939fe0ab7d52ef2",
-      "size": 228299
+      "sha256": "7ef158bd9f776d9c90376f8541fe87dbb09701838c247d1403bd0af06a9488d1",
+      "size": 228522
     },
     {
       "path": "testdata/FLOAT.SL",
@@ -982,8 +982,8 @@
     },
     {
       "path": "testdata/GRAPH.LST",
-      "sha256": "a118d63b99a6ccfe4b02c547a05c0de946e6f9390cfc1ad032f2707e236788d3",
-      "size": 297711
+      "sha256": "b45796391adea1456bc0c3dbf96448b83d933839161ada73743dfb8be02b354b",
+      "size": 297934
     },
     {
       "path": "testdata/GRAPH.SL",
@@ -1007,8 +1007,8 @@
     },
     {
       "path": "testdata/HELLO.LST",
-      "sha256": "278197b39af2b807145db0411515f520e57098c20caef3ad20acdaa7cd1d655e",
-      "size": 204348
+      "sha256": "559ed62ee2a91e5f27ae70f2d5b9ce4d0debf163bd1b35222a27b1fd6d7e1f1e",
+      "size": 204571
     },
     {
       "path": "testdata/HELLO.SL",
@@ -1032,8 +1032,8 @@
     },
     {
       "path": "testdata/MUSIC.LST",
-      "sha256": "8b143d45666eb9f0b5bf90ec9334aed9447a2fa37ce6d18063c84906e31e50fc",
-      "size": 103679
+      "sha256": "466d9dcb208ac0f749f363647dd5c4e234a0447838cce922d9b2d356922b412f",
+      "size": 103902
     },
     {
       "path": "testdata/MUSIC.SL",
@@ -1052,8 +1052,8 @@
     },
     {
       "path": "testdata/slang/INPUT.ASM",
-      "sha256": "4fe8ffe8057477fde185cf1f29ee545cd990478a1530cbc5a40c100f2ec5955e",
-      "size": 12004
+      "sha256": "2e1b43f8d00b9c462a090bb6f870d2a0c1d48e50a17294895058af17c10c1067",
+      "size": 13076
     },
     {
       "path": "testdata/slang/INPUT.SL",
@@ -1062,13 +1062,13 @@
     },
     {
       "path": "testdata/slang/INPUT.bin",
-      "sha256": "6f614cd6fe62e58b44bd2d3c2be87dd87bf2b40aba1475d6c1459d90f2b4be78",
-      "size": 1049
+      "sha256": "1d137b04b2c8b9d2de87eb5e0856986a09b2de812d37739e8ef37db68f7e3a0a",
+      "size": 1088
     },
     {
       "path": "testdata/slang/SCREEN.ASM",
-      "sha256": "71f1efe2349594bd249020efe799f54570cec3ae216bbc9403d842f4a93fd45f",
-      "size": 50126
+      "sha256": "260753113f57bd6a1bd998db4ef563a5487af9be6aca2771bea271f9be9573bb",
+      "size": 50966
     },
     {
       "path": "testdata/slang/SCREEN.SL",
@@ -1077,13 +1077,13 @@
     },
     {
       "path": "testdata/slang/SCREEN.bin",
-      "sha256": "57eff26557d6056e4085248365f839bbe048d565f7abee12105b7d2f51dc88f8",
-      "size": 4016
+      "sha256": "dfc54b7c8a77f0416364fd4929c5995ac63b0fd843d8123b8899c9adf44b530b",
+      "size": 4048
     },
     {
       "path": "testdata/slang/SOUND.ASM",
-      "sha256": "51674f861e49850dac7ac6c73fdc534183bade694ccc416c5a7779d420b40bee",
-      "size": 4913
+      "sha256": "e439a90c012d238629286b1d2be988ab064aaa04471eae18c426fa6bb192282d",
+      "size": 5524
     },
     {
       "path": "testdata/slang/SOUND.SL",
@@ -1092,8 +1092,8 @@
     },
     {
       "path": "testdata/slang/SOUND.bin",
-      "sha256": "35b5d8bd95b8d92b0711d7aeaefc2fe1da7a5b64234db73e1020132cbf6161ca",
-      "size": 590
+      "sha256": "c516208cf363661760c8f763d326c5f0697958d4f427bdb9894bc0c3041754b5",
+      "size": 597
     }
   ]
 }
