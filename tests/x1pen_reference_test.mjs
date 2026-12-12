@@ -835,7 +835,8 @@ test('SLANG TATTR reference matches the runtime, editor and PCG contract', () =>
   assert.match(routine, /^; @calls sWORK,X1WORK$/m);
   const code = slangCode(routine);
   assert.match(code, /LD\s+A,H\s+OR\s+A\s+JR\s+NZ,\.tattr_ng/);
-  assert.match(code, /LD\s+A,\(AT_WIDTH\)[\s\S]*LD\s+BC,1000[\s\S]*CP\s+41[\s\S]*LD\s+BC,2000[\s\S]*LD\s+HL,\(_TXADR\)/);
+  // The cursor address is read from LSX's work area (LSXWORK + _TXADR), whatever the LSX-Dodgers version
+  assert.match(code, /LD\s+A,\(AT_WIDTH\)[\s\S]*LD\s+BC,1000[\s\S]*CP\s+41[\s\S]*LD\s+BC,2000[\s\S]*LD\s+HL,\(LSXWORK\)\s+LD\s+L,_TXADR\s+LD\s+A,\(HL\)\s+INC\s+HL\s+LD\s+H,\(HL\)/);
   assert.match(code, /SET\s+5,B/);
   assert.equal((code.match(/OUT\s+\(C\),A/g) || []).length, 1);
   assert.doesNotMatch(code, /\bIN\s+|\bDI\b|\bEI\b|LD\s+\(_TXADR\),/);

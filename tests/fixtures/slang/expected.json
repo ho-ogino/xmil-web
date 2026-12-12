@@ -1,5 +1,5 @@
 {
-  "revision": "2eb76f619e21e0f8c20b1202f0febe26e40212e9",
+  "revision": "5967965a74eaf8a0e40a25499bd666d28c6a2e4b",
   "env": "x1",
   "includePaths": [
     "include"
@@ -11,16 +11,16 @@
   },
   "programs": {
     "SCREEN": {
-      "binLength": 4016,
-      "binSha256": "57eff26557d6056e4085248365f839bbe048d565f7abee12105b7d2f51dc88f8"
+      "binLength": 4048,
+      "binSha256": "dfc54b7c8a77f0416364fd4929c5995ac63b0fd843d8123b8899c9adf44b530b"
     },
     "SOUND": {
-      "binLength": 590,
-      "binSha256": "35b5d8bd95b8d92b0711d7aeaefc2fe1da7a5b64234db73e1020132cbf6161ca"
+      "binLength": 597,
+      "binSha256": "c516208cf363661760c8f763d326c5f0697958d4f427bdb9894bc0c3041754b5"
     },
     "INPUT": {
-      "binLength": 1049,
-      "binSha256": "6f614cd6fe62e58b44bd2d3c2be87dd87bf2b40aba1475d6c1459d90f2b4be78"
+      "binLength": 1088,
+      "binSha256": "1d137b04b2c8b9d2de87eb5e0856986a09b2de812d37739e8ef37db68f7e3a0a"
     }
   }
 }

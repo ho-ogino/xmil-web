@@ -24,6 +24,9 @@
 ;    tail-call し、 飛び先が RET すれば SLANG 呼び出し元へ戻る
 ;  - よって wrapper jump table へは `JP ARKOS_BASE + offset` で tail-call する
 ;    (= wrapper handler が末尾 RET するので、 そのまま SLANG 側へ復帰)
+;  - ただし ARKOS_BGM_STOP / ARKOS_BGM_PAUSE / ARKOS_PSG_END は DI して CALL し、
+;    前の割り込みの状態に戻してから RET する (= 再生部の Stop が SP の置き場・PSG を割り込みの
+;    側の Play と共有し、 AKM は SP を自分の表に向けるため。 ARKOS_BGM_STOP の注釈参照)
 ;
 ; Arkos Tracker player 本体は Targhan/Arkos の MIT License (= runtime/x1/ の各 file header)。
 ; 本 file は SLANG ABI <-> wrapper ABI の薄い変換層、 SLANG プロジェクトの一部 (MIT)。
@@ -34,34 +37,61 @@
 ; @param_count 1
 ; HL = mode (0=non-CTC、 1=CTC) -> wrapper は L=mode 参照
 ; 注: wrapper の SND_CTC_PORT / VEC / ISR_* は事前 ARKOS_SET_CTC_PORT で書込が必要
-JP ARKOS_BASE + $00
+JP !ARKOS_BASE + $00
 
 
 ; @name ARKOS_BGM_PLAY
 ; @param_count 1
 ; HL = music data addr
-JP ARKOS_BASE + $03
+JP !ARKOS_BASE + $03
 
 
 ; @name ARKOS_BGM_STOP
 ; @param_count 0
-JP ARKOS_BASE + $06
+; 再生部の Stop (PLY_AKM_Stop・PLY_AKG_Stop) は割り込みを止めて呼び、終わったら前の割り込みの状態に戻す。
+; CTC で鳴らしている間に Stop の途中で割り込みが来ると、次のことが起きるため:
+;  - AKM は PSG に書く間 SP を自分の表に向けるので、割り込みが戻り先をその表に積んで壊す
+;  - AKM・AKG とも、SP を取っておく所を割り込みの側の Play と共有する (Play が上書きすると、Stop は違う SP に戻る)
+;  - AKM・AKG とも、PSG のレジスタの番号と値を続けて書く間に、割り込みの側も PSG に書く
+; NMOS の Z80 は、LD A,I の間に割り込みを受けると P/V を 0 と読むので、0 ならもう一度読む
+LD A,I
+JP PE,.ion
+LD A,I
+.ion
+DI
+PUSH AF
+CALL !ARKOS_BASE + $06
+POP AF
+RET PO
+EI
+RET
 
 
 ; @name ARKOS_BGM_PAUSE
 ; @param_count 0
-JP ARKOS_BASE + $09
+; 一時止めも再生部の Stop を通るので、ARKOS_BGM_STOP と同じく割り込みを止めて呼ぶ
+LD A,I
+JP PE,.ion
+LD A,I
+.ion
+DI
+PUSH AF
+CALL !ARKOS_BASE + $09
+POP AF
+RET PO
+EI
+RET
 
 
 ; @name ARKOS_BGM_RESUME
 ; @param_count 0
-JP ARKOS_BASE + $0C
+JP !ARKOS_BASE + $0C
 
 
 ; @name ARKOS_SFX_INIT
 ; @param_count 1
 ; HL = SFX table addr
-JP ARKOS_BASE + $0F
+JP !ARKOS_BASE + $0F
 
 
 ; @name ARKOS_SFX_PLAY
@@ -70,25 +100,36 @@ JP ARKOS_BASE + $0F
 ; wrapper: L = sfx_num, H = channel  -> SLANG 2 引数を L/H 詰め替えてから tail-call
 LD A, E
 LD H, A
-JP ARKOS_BASE + $12
+JP !ARKOS_BASE + $12
 
 
 ; @name ARKOS_SFX_STOP
 ; @param_count 1
 ; HL = channel (L use)
-JP ARKOS_BASE + $15
+JP !ARKOS_BASE + $15
 
 
 ; @name ARKOS_PSG_PROC
 ; @param_count 0
 ; polling mode で VSYNC ごとに caller (VSYNC_PROC) が call、 CTC mode 時は no-op
-JP ARKOS_BASE + $18
+JP !ARKOS_BASE + $18
 
 
 ; @name ARKOS_PSG_END
 ; @param_count 0
 ; CTC teardown + BGM stop + trampoline handler restore
-JP ARKOS_BASE + $1B
+; 再生部の Stop を通るので、ARKOS_BGM_STOP と同じく割り込みを止めて呼ぶ
+LD A,I
+JP PE,.ion
+LD A,I
+.ion
+DI
+PUSH AF
+CALL !ARKOS_BASE + $1B
+POP AF
+RET PO
+EI
+RET
 
 
 ; @name ARKOS_SET_CTC_PORT
@@ -109,22 +150,22 @@ OR L
 JR NZ, _ARKOS_SCP_OK
 ; CTC unavailable: $1E-$23 全 clear (= stale 値で PSG_END / Init 誤動作回避)
 XOR A
-LD (ARKOS_BASE + $1E), A
-LD (ARKOS_BASE + $1F), A
-LD (ARKOS_BASE + $20), A
-LD (ARKOS_BASE + $21), A
-LD (ARKOS_BASE + $22), A
-LD (ARKOS_BASE + $23), A
+LD (!ARKOS_BASE + $1E), A
+LD (!ARKOS_BASE + $1F), A
+LD (!ARKOS_BASE + $20), A
+LD (!ARKOS_BASE + $21), A
+LD (!ARKOS_BASE + $22), A
+LD (!ARKOS_BASE + $23), A
 RET
 _ARKOS_SCP_OK:
 ; CTC/vector/trampoline 書換区間は DI + IFF2 guard (= 既存 PSG_INIT 流儀)
 LD A, I
 DI
 PUSH AF                         ; IFF2 -> AF.PV に保存
-LD (ARKOS_BASE + $1E), HL  ; SND_CTC_PORT
+LD (!ARKOS_BASE + $1E), HL  ; SND_CTC_PORT
 PUSH HL
 EX DE, HL
-LD (ARKOS_BASE + $20), HL  ; SND_CTCVEC
+LD (!ARKOS_BASE + $20), HL  ; SND_CTCVEC
 LD A, L                         ; A = vec low byte (= IM2 page)
 POP BC                          ; BC = CTC port (= _CTC convention)
 DEC C
@@ -134,16 +175,16 @@ OUT (C), A                      ; CTC IM2 vector page 設定
 ; x1native: trampoline 経由、 RETI
 ; 注: _ISRADR / _ISRHANDLER は work 変数、 中身 (= 括弧付き indirect) を渡す
 LD HL, (NAME_SPACE_DEFAULT._ISRADR)
-LD (ARKOS_BASE + $22), HL  ; SND_ISR_ENTRY
+LD (!ARKOS_BASE + $22), HL  ; SND_ISR_ENTRY
 LD HL, (NAME_SPACE_DEFAULT._ISRHANDLER)
-LD (ARKOS_BASE + $24), HL  ; SND_ISR_HANDLER_PTR
+LD (!ARKOS_BASE + $24), HL  ; SND_ISR_HANDLER_PTR
 XOR A
-LD (ARKOS_BASE + $26), A   ; RETURN_MODE = RETI
+LD (!ARKOS_BASE + $26), A   ; RETURN_MODE = RETI
 #ELSE
 ; OS_TYPE == 0 (x1/lsx) / 1 (sosx1): direct vector、 RETI
 XOR A
-LD (ARKOS_BASE + $22), A
-LD (ARKOS_BASE + $23), A
+LD (!ARKOS_BASE + $22), A
+LD (!ARKOS_BASE + $23), A
 #ENDIF
 POP AF                          ; IFF2 復元 (= AF.PV)
 RET PO                          ; PV reset (= IFF2=0 だった) -> EI せず RET

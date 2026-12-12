@@ -686,6 +686,16 @@ testOK("LD A,','", "LD A,','", [0x3E, 0x2C]);
 testOK("DB ',',1", "DB ',',1", [0x2C, 0x01]);
 testOK("LD A,'('", "LD A,'('", [0x3E, 0x28]);
 testOK("EX AF,AF' still works", "EX AF,AF'\n NOP", [0x08, 0x00]);
+// Character literal ';' is not a comment (LSX file-name checks in the SLANG runtime)
+testOK("CP ';'", "CP ';'", [0xFE, 0x3B]);
+testOK("CP ';' with a comment", "CP ';' ; reject ;\n JR Z,$", [0xFE, 0x3B, 0x28, 0xFE]);
+testOK("DB ';',';'", "DB ';',';' ; two", [0x3B, 0x3B]);
+testOK("EX AF,AF' before a comment", "EX AF,AF' ; swap 'x'\n NOP", [0x08, 0x00]);
+testOK("Macro body with CP ';'", "SEMI MACRO\n CP ';'\nENDM\n SEMI", [0xFE, 0x3B]);
+// ...but the quote of AF' directly followed by a comment is still AF' (libcompress: ex af, af';')
+testOK("ex af, af';' is EX AF,AF' and a comment", "\t\tex      af, af';'\n NOP", [0x08, 0x00]);
+testOK("EX AF,AF';x' is EX AF,AF' and a comment", "EX AF,AF';x'\n NOP", [0x08, 0x00]);
+testOK("LD A,'\"' ; comment", "LD A,'\"' ; quote\n NOP", [0x3E, 0x22, 0x00]);
 
 // #IF exists sees labels defined on earlier active lines (libfloat return_CDE pattern)
 var existsPattern =
